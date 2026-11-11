@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import posixpath
 import threading
 
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
 from ..backends import StorageError, create_backend
 from ..models import Connection, RemoteEntry
 from ..transfer.utils import human_size, human_time
+from .dialogs import confirm, describe
 
 MIME_REMOTE = "application/x-fnos-remote-paths"
 
@@ -361,6 +363,10 @@ class FileBrowser(QWidget):
             return
         if not paths:
             return
+        names = [os.path.basename(path.rstrip("\\/")) or path for path in paths]
+        message = f"将上传到远程目录：\n{self._path}\n\n{describe(names)}\n\n是否继续？"
+        if not confirm(self, "确认上传", message):
+            return
         self.uploadRequested.emit(paths, self._path)
 
     # -- 远程管理：新建 / 重命名 / 删除 -----------------------------
@@ -523,7 +529,10 @@ class FileBrowser(QWidget):
         if len(safe) != len(paths):
             self.toast.emit("warning", "不能把文件夹移动到它自己里面")
         if safe:
-            self.move_items(safe, target)
+            names = [posixpath.basename(item) for item in safe]
+            message = f"将把以下内容移动到：\n{target}\n\n{describe(names)}\n\n是否继续？"
+            if confirm(self, "确认移动", message):
+                self.move_items(safe, target)
 
     def move_items(self, paths: list[str], destination: str) -> None:
         self._set_busy(True, "正在移动…")

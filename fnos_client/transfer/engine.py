@@ -31,6 +31,8 @@ DOWNLOAD_STEP = 2 * 1024 * 1024     # 单次 Range 请求长度（同时决定�
 UPLOAD_CHUNK = 4 * 1024 * 1024      # 上传分片大小
 UPLOAD_SYNC_EVERY = 8 * 1024 * 1024 # 每写入 8MB 校验一次服务器状态
 MAX_RETRIES = 4
+MAX_CONCURRENT = 100                # 同时传输任务数上限
+MAX_TOTAL_SEGMENTS = 128            # 全局分段线程上限，避免高并发时线程爆炸
 
 
 class TransferManager(QObject):
@@ -325,8 +327,9 @@ class TransferManager(QObject):
         with self._lock:
             if self._shutting_down:
                 return
+            limit = max(1, min(MAX_CONCURRENT, int(self.config.max_concurrent or 1)))
             running = sum(1 for t in self._tasks.values() if t.state is TaskState.RUNNING)
-            slots = max(0, int(self.config.max_concurrent) - running)
+            slots = max(0, limit - running)
             if slots <= 0:
                 return
             pending = sorted(
@@ -426,6 +429,12 @@ class TransferManager(QObject):
         if connection is None:
             raise StorageError("对应的服务器配置已被删除")
         return create_backend(connection)
+
+    def effective_segments(self) -> int:
+        """并发任务越多，单个文件的并发分段越少，避免线程/连接数爆炸。"""
+        configured = max(1, int(self.config.segments_per_task or 1))
+        concurrent = max(1, min(MAX_CONCURRENT, int(self.config.max_concurrent or 1)))
+        return max(1, min(configured, MAX_TOTAL_SEGMENTS // concurrent))
 
     def _mark_dirty(self, task_id: str) -> None:
         self._dirty.add(task_id)
@@ -602,7 +611,9 @@ class _Runner:
         if reuse:
             self.segments = [dict(s) for s in task.segments]
         else:
-            self.segments = _plan_segments(total, self.manager.config.segments_per_task if task.resumable else 1)
+            self.segments = _plan_segments(
+                total, self.manager.effective_segments() if task.resumable else 1
+            )
             with open(part, "wb") as handle:
                 handle.truncate(total)
 

@@ -42,8 +42,8 @@ class SettingsDialog(QDialog):
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         self.concurrent_spin = QSpinBox()
-        self.concurrent_spin.setRange(1, 8)
-        self.concurrent_spin.setValue(config.max_concurrent)
+        self.concurrent_spin.setRange(1, 100)
+        self.concurrent_spin.setValue(max(1, min(100, config.max_concurrent)))
         self.concurrent_spin.setFixedWidth(110)
         form.addRow("同时传输任务数", self.concurrent_spin)
 
@@ -90,8 +90,9 @@ class SettingsDialog(QDialog):
         layout.addLayout(startup_form)
 
         hint = QLabel(
-            "分段下载会向服务器发起多个 Range 请求以提升大文件速度；"
-            "若服务器不支持 Range，会自动退化为单线程并关闭续传。"
+            "同时传输任务数可设为 1-100。并发任务越多，单个大文件的并发分段会自动减少"
+            "（总分段数不超过 128），避免连接数过多拖慢服务器。\n"
+            "分段下载需要服务器支持 Range；不支持时会自动退化为单线程并关闭续传。"
         )
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
@@ -113,7 +114,7 @@ class SettingsDialog(QDialog):
             self.dir_edit.setText(path)
 
     def _save(self) -> None:
-        self.config.max_concurrent = int(self.concurrent_spin.value())
+        self.config.max_concurrent = max(1, min(100, int(self.concurrent_spin.value())))
         self.config.segments_per_task = int(self.segments_spin.value())
         self.config.download_dir = self.dir_edit.text().strip()
         self.config.auto_resume = self.auto_resume_box.isChecked()

@@ -36,6 +36,7 @@ from ..transfer.utils import human_speed, safe_local_name
 from .browser import FileBrowser
 from .conflict_dialog import OVERWRITE, RENAME, SKIP, ConflictDialog
 from .connect_dialog import ConnectDialog
+from .dialogs import confirm, describe
 from .icon import app_icon
 from .settings_dialog import SettingsDialog
 from .transfers import TransferPanel
@@ -146,19 +147,14 @@ class MainWindow(QMainWindow):
         self._tray = tray
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        # 单击 / 双击托盘图标都直接把主窗口显示到最前
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            self._toggle_window()
+            self._show_window()
 
     def _show_window(self) -> None:
         self.showNormal()
         self.raise_()
         self.activateWindow()
-
-    def _toggle_window(self) -> None:
-        if self.isVisible() and not self.isMinimized():
-            self.hide()
-        else:
-            self._show_window()
 
     def _quit_app(self) -> None:
         self._force_quit = True
@@ -445,6 +441,10 @@ class MainWindow(QMainWindow):
         if self._active is None or not entries:
             return
         target = ensure_dir(self.config.effective_download_dir())
+        names = [f"{entry.name}（文件夹）" if entry.is_dir else entry.name for entry in entries]
+        message = f"将下载以下内容到：\n{target}\n\n{describe(names)}\n\n是否继续？"
+        if not confirm(self, "确认下载", message):
+            return
         files = [entry for entry in entries if not entry.is_dir]
         folders = [entry for entry in entries if entry.is_dir]
         if files:
@@ -545,7 +545,12 @@ class MainWindow(QMainWindow):
         if self._active is None:
             self._on_notice("warning", "请先选择一个服务器")
             return
-        self._on_upload(paths, self.browser.current_path)
+        remote_dir = self.browser.current_path
+        names = [os.path.basename(path.rstrip("\\/")) or path for path in paths]
+        message = f"将上传到远程目录：\n{remote_dir}\n\n{describe(names)}\n\n是否继续？"
+        if not confirm(self, "确认上传", message):
+            return
+        self._on_upload(paths, remote_dir)
 
     def _on_upload(self, paths: list[str], remote_dir: str) -> None:
         if self._active is None:

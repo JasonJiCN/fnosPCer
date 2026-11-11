@@ -30,6 +30,21 @@ from fnos_client.ui.browser import MIME_REMOTE  # noqa: E402
 from fnos_client.ui.main_window import MainWindow  # noqa: E402
 from fnos_client.ui.theme import apply_theme  # noqa: E402
 
+# 拖放/下载会弹确认框，自测中自动确认并记录调用，避免阻塞
+import fnos_client.ui.browser as _browser_mod  # noqa: E402
+import fnos_client.ui.main_window as _mw_mod  # noqa: E402
+
+CONFIRMS: list[tuple[str, str]] = []
+
+
+def _auto_confirm(parent, title, message) -> bool:
+    CONFIRMS.append((title, message))
+    return True
+
+
+_browser_mod.confirm = _auto_confirm
+_mw_mod.confirm = _auto_confirm
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from selftest import make_file, start_webdav  # noqa: E402
 
@@ -111,6 +126,9 @@ def main() -> int:
     moved = os.path.exists(os.path.join(root, "备份", "报告.pdf"))
     print("拖拽移动成功:", moved)
     assert moved, "拖拽移动失败"
+    move_confirm = [c for c in CONFIRMS if c[0] == "确认移动"]
+    print("移动确认弹窗:", bool(move_confirm), (move_confirm[0][1].splitlines()[1] if move_confirm else ""))
+    assert move_confirm, "拖拽移动前未弹出确认"
 
     # --- 拖拽 2：拖本地文件到内容区 → 上传 ---
     local_file = os.path.join(_TMP, "拖拽上传.txt")
@@ -125,6 +143,9 @@ def main() -> int:
     uploaded = os.path.exists(os.path.join(root, "拖拽上传.txt"))
     print("拖拽上传成功:", uploaded)
     assert uploaded, "拖拽上传失败"
+    upload_confirm = [c for c in CONFIRMS if c[0] == "确认上传"]
+    print("上传确认弹窗:", bool(upload_confirm), (upload_confirm[0][1].splitlines()[1] if upload_confirm else ""))
+    assert upload_confirm, "拖拽上传前未弹出确认"
 
     manager = window.manager
 
@@ -176,6 +197,16 @@ def main() -> int:
     window._on_download([entry], "/")
     pump(app, 1.2)
     print("传输任务数:", len(manager.tasks()))
+    expected_dir = window.config.effective_download_dir()
+    download_confirms = [c for c in CONFIRMS if c[0] == "确认下载"]
+    print(
+        "下载确认弹窗:",
+        len(download_confirms),
+        "含保存路径:",
+        bool(download_confirms) and expected_dir in download_confirms[0][1],
+    )
+    assert download_confirms, "下载前未弹出确认"
+    assert expected_dir in download_confirms[0][1], "下载确认未显示保存位置"
 
     # --- 整个文件夹下载 ---
     window._on_download([RemoteEntry("照片", "/照片", True)], "/")
@@ -211,6 +242,11 @@ def main() -> int:
     assert up_root and up_nested, "文件夹上传失败"
 
     # --- 大批量：100 个文件一次性入队，界面需保持响应 ---
+    window.config.max_concurrent = 100
+    window.config.segments_per_task = 4
+    print("并发 100 时单文件分段数:", manager.effective_segments())
+    assert manager.effective_segments() == 1, "高并发时分段数未收敛"
+
     bulk_dir = os.path.join(root, "批量")
     os.makedirs(bulk_dir, exist_ok=True)
     for index in range(100):
@@ -228,13 +264,17 @@ def main() -> int:
     assert len(manager.tasks()) >= before + 100, "批量入队失败"
     assert enqueue_ms < 5000, "批量入队过慢，界面会卡顿"
 
+    peak = 0
     deadline = time.time() + 90
     while time.time() < deadline:
         app.processEvents()
+        peak = max(peak, manager.active_count())
         pending = [t for t in manager.tasks() if not t.state.finished]
         if not pending:
             break
         time.sleep(0.05)
+    print(f"峰值并发任务数: {peak}")
+    assert peak > 10, "高并发调度未生效"
     downloaded = sum(
         1 for i in range(100) if os.path.exists(os.path.join(download_dir, "批量", f"f{i:03d}.txt"))
     )
