@@ -64,4 +64,32 @@ def main() -> int:
     assets = os.path.join(root, "assets")
     os.makedirs(assets, exist_ok=True)
 
-    ic
+    ico_path = os.path.join(assets, "app.ico")
+    write_ico(ico_path, [16, 24, 32, 48, 64, 128, 256])
+    render_pixmap(256).save(os.path.join(assets, "app.png"), "PNG")
+    render_pixmap(32).save(os.path.join(assets, "app_32.png"), "PNG")
+    print(f"已生成 {ico_path}")
+
+    # macOS 图标集（iconutil 生成 .icns 需要这套文件）
+    iconset = os.path.join(assets, "app.iconset")
+    os.makedirs(iconset, exist_ok=True)
+    for name, size in ICONSET_FILES.items():
+        render_pixmap(size).save(os.path.join(iconset, name), "PNG")
+    print(f"已生成 {iconset}")
+
+    if sys.platform == "darwin":
+        icns = os.path.join(assets, "app.icns")
+        try:
+            subprocess.run(
+                ["iconutil", "-c", "icns", iconset, "-o", icns],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            print(f"已生成 {icns}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"生成 .icns 失败（可稍后在 macOS 上重试）：{exc}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

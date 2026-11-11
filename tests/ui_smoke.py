@@ -81,6 +81,13 @@ def main() -> int:
     print("应用图标已加载:", not app_icon().isNull(), "窗口图标:", not window.windowIcon().isNull())
     assert not app_icon().isNull(), "图标加载失败"
 
+    # 跨平台自启动配置（仅在 macOS 上实际写入 LaunchAgent，这里校验生成的 plist 文本）
+    from fnos_client import autostart
+
+    plist = autostart.plist_content(["/Applications/飞牛云盘.app/Contents/MacOS/fnosPCer"])
+    assert "<key>RunAtLoad</key>" in plist and "fnosPCer" in plist and plist.startswith("<?xml")
+    print("LaunchAgent 配置生成:", autostart.launch_agent_path().endswith(".plist"))
+
     rows = window.browser.model.rowCount()
     print(f"远程目录行数: {rows}")
     assert rows >= 4, "远程目录未正确加载"

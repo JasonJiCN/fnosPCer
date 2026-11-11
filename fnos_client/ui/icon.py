@@ -81,4 +81,6 @@ def app_icon() -> QIcon:
         if not icon.isNull():
             return icon
     icon = QIcon()
-    for size in (16, 24, 32, 48, 64, 12
+    for size in (16, 24, 32, 48, 64, 128, 256):
+        icon.addPixmap(render_pixmap(size))
+    return icon

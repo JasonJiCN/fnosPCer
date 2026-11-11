@@ -70,4 +70,6 @@ def open_in_explorer(path: str, select: bool = False) -> None:
             args = ["open", "-R", path] if select else ["open", path]
             subprocess.Popen(args)
         else:
-   
+            subprocess.Popen(["xdg-open", path])
+    except Exception:
+        pass

@@ -52,4 +52,107 @@ def launch_agent_path() -> str:
     )
 
 
-def pl
+def plist_content(arguments: list[str] | None = None) -> str:
+    args = arguments or program_arguments()
+    items = "".join(f"        <string>{_xml_escape(arg)}</string>\n" for arg in args)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0">\n'
+        "<dict>\n"
+        f"    <key>Label</key>\n    <string>{LAUNCH_AGENT_LABEL}</string>\n"
+        "    <key>ProgramArguments</key>\n"
+        "    <array>\n"
+        f"{items}"
+        "    </array>\n"
+        "    <key>RunAtLoad</key>\n    <true/>\n"
+        "    <key>ProcessType</key>\n    <string>Interactive</string>\n"
+        "</dict>\n"
+        "</plist>\n"
+    )
+
+
+def _xml_escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+# ----------------------------------------------------------------------
+# 对外接口
+# ----------------------------------------------------------------------
+def is_enabled() -> bool:
+    if sys.platform == "win32":
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+                value, _kind = winreg.QueryValueEx(key, VALUE_NAME)
+                return bool(value)
+        except OSError:
+            return False
+    if sys.platform == "darwin":
+        return os.path.exists(launch_agent_path())
+    return False
+
+
+def set_enabled(enabled: bool) -> bool:
+    if sys.platform == "win32":
+        return _set_windows(enabled)
+    if sys.platform == "darwin":
+        return _set_macos(enabled)
+    return False
+
+
+def _set_windows(enabled: bool) -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            if enabled:
+                winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, command_line())
+            else:
+                try:
+                    winreg.DeleteValue(key, VALUE_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False
+
+
+def _set_macos(enabled: bool) -> bool:
+    path = launch_agent_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if enabled:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(plist_content())
+            os.chmod(path, 0o644)
+            _launchctl("load", path)
+        else:
+            if os.path.exists(path):
+                _launchctl("unload", path)
+                os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
+def _launchctl(action: str, path: str) -> None:
+    try:
+        subprocess.run(
+            ["launchctl", action, "-w", path],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass

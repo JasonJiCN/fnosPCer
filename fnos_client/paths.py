@@ -53,4 +53,7 @@ def unique_local_path(directory: str, name: str) -> str:
         return target
     stem, ext = os.path.splitext(name)
     for index in range(1, 10000):
-        candidate = os.path.join(
+        candidate = os.path.join(directory, f"{stem}({index}){ext}")
+        if not os.path.exists(candidate):
+            return candidate
+    return target

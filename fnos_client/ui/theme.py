@@ -338,4 +338,8 @@ def apply_theme(app: QApplication) -> None:
     palette.setColor(QPalette.Base, QColor("#ffffff"))
     palette.setColor(QPalette.Text, QColor(TEXT))
     palette.setColor(QPalette.WindowText, QColor(TEXT))
-    palette.setColor(QPalette.Highlight, QColor("#cfe0ff
+    palette.setColor(QPalette.Highlight, QColor("#cfe0ff"))
+    palette.setColor(QPalette.HighlightedText, QColor(TEXT))
+    app.setPalette(palette)
+    down, up = _ensure_chevrons()
+    app.setStyleSheet(QSS.replace(CHEVRON_DOWN, down).replace(CHEVRON_UP, up))
