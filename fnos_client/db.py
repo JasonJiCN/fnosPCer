@@ -79,8 +79,16 @@ class TaskStore:
                 )
 
     def delete(self, task_id: str) -> None:
+        self.delete_many([task_id])
+
+    def delete_many(self, task_ids: list[str]) -> None:
+        """单事务批量删除，避免逐条提交（上千条任务时界面会明显卡顿）。"""
+        if not task_ids:
+            return
         with self._lock, self._connect() as conn:
-            conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+            conn.executemany(
+                "DELETE FROM tasks WHERE id=?", [(task_id,) for task_id in task_ids]
+            )
 
     def load_all(self) -> list[TransferTask]:
         with self._lock, self._connect() as conn:

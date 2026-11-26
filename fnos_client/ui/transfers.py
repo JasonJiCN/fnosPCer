@@ -360,37 +360,46 @@ class TransferPanel(QWidget):
         failed = self.manager.count_tasks({TaskState.FAILED})
         canceled = self.manager.count_tasks({TaskState.CANCELED})
 
+        # 用 triggered 信号执行清除，而不是依赖 QMenu.exec() 的返回值：
+        # macOS 下 exec() 可能直接返回 None，导致点了菜单却什么都没发生。
         menu = QMenu(self)
-        completed_action = menu.addAction(f"清除已完成的任务（{completed}）")
-        completed_action.setEnabled(completed > 0)
-        failed_action = menu.addAction(f"清除失败的任务（{failed}）")
-        failed_action.setEnabled(failed > 0)
-        canceled_action = menu.addAction(f"清除已取消的任务（{canceled}）")
-        canceled_action.setEnabled(canceled > 0)
+        entries = [
+            ("清除已完成的任务", {TaskState.COMPLETED}, completed),
+            ("清除失败的任务", {TaskState.FAILED}, failed),
+            ("清除已取消的任务", {TaskState.CANCELED}, canceled),
+        ]
+        for label, states, count in entries:
+            action = menu.addAction(f"{label}（{count}）")
+            action.setEnabled(count > 0)
+            action.triggered.connect(
+                lambda _checked=False, target=states: self._clear_states(target)
+            )
         menu.addSeparator()
         all_action = menu.addAction("清除全部任务")
+        # 弹确认框放到菜单关闭之后，避免在弹出菜单的嵌套事件循环里再开模态窗口
+        all_action.triggered.connect(lambda: QTimer.singleShot(0, self._clear_all_tasks))
 
         anchor = self._clear_button.mapToGlobal(self._clear_button.rect().bottomLeft())
-        chosen = menu.exec(anchor)
-        if chosen is completed_action:
-            self.manager.clear_tasks({TaskState.COMPLETED})
-        elif chosen is failed_action:
-            self.manager.clear_tasks({TaskState.FAILED})
-        elif chosen is canceled_action:
-            self.manager.clear_tasks({TaskState.CANCELED})
-        elif chosen is all_action:
-            total = len(self.manager.tasks())
-            if total == 0:
-                return
-            answer = QMessageBox.question(
-                self,
-                "清除全部任务",
-                f"将从列表中移除 {total} 个任务（已下载的文件不受影响）。\n确定吗？",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if answer == QMessageBox.Yes:
-                self.manager.clear_all()
+        menu.exec(anchor)
+
+    def _clear_states(self, states: set[TaskState]) -> None:
+        self.manager.clear_tasks(states)
+        self._refresh()
+
+    def _clear_all_tasks(self) -> None:
+        total = len(self.manager.tasks())
+        if total == 0:
+            return
+        answer = QMessageBox.question(
+            self,
+            "清除全部任务",
+            f"将从列表中移除 {total} 个任务（已下载的文件不受影响）。\n确定吗？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes:
+            self.manager.clear_all()
+            self._refresh()
 
     def _refresh(self) -> None:
         tasks = [task for task in self.manager.tasks() if self._match(task)]

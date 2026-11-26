@@ -96,6 +96,9 @@ class TransferManager(QObject):
                 task.state = TaskState.QUEUED if self.config.auto_resume else TaskState.PAUSED
             self._tasks[task.id] = task
         self._last_bytes = {t.id: t.transferred for t in self._tasks.values()}
+        if self._tasks:
+            # 通知界面刷新，否则重启后历史任务要等到下一次任务变化才显示
+            self.bulk_added.emit(list(self._tasks))
         self._schedule()
 
     # ------------------------------------------------------------------
@@ -246,31 +249,43 @@ class TransferManager(QObject):
         self.resume(task_id)
 
     def remove(self, task_id: str) -> None:
-        with self._lock:
-            task = self._tasks.get(task_id)
-            if task is None:
-                return
-            runner = self._runners.get(task_id)
-            if runner is not None and not task.state.finished:
-                # 先取消，等 runner 完成清理后由 _finish 真正移除
-                task.state = TaskState.CANCELED
-                task.speed = 0
-                self._pending_remove.add(task_id)
-                runner.cancel_evt.set()
-                self._dirty.add(task_id)
-                remove_now = False
-            else:
-                remove_now = True
-        if not remove_now:
-            self.task_changed.emit(task_id)
+        self.remove_many([task_id])
+
+    def remove_many(self, task_ids: list[str]) -> None:
+        """批量移除任务：一次性写库，避免逐条提交拖慢界面。"""
+        if not task_ids:
             return
+        removed: list[str] = []
+        deferred: list[str] = []
         with self._lock:
-            self._tasks.pop(task_id, None)
-            self._last_bytes.pop(task_id, None)
-            self._dirty.discard(task_id)
-            self._pending_remove.discard(task_id)
-        self.store.delete(task_id)
-        self.task_removed.emit(task_id)
+            for task_id in task_ids:
+                task = self._tasks.get(task_id)
+                if task is None:
+                    continue
+                runner = self._runners.get(task_id)
+                if runner is not None and not task.state.finished:
+                    # 先取消，等 runner 完成清理后由 _finish 真正移除
+                    task.state = TaskState.CANCELED
+                    task.speed = 0
+                    self._pending_remove.add(task_id)
+                    runner.cancel_evt.set()
+                    self._dirty.add(task_id)
+                    deferred.append(task_id)
+                    continue
+                self._tasks.pop(task_id, None)
+                self._last_bytes.pop(task_id, None)
+                self._dirty.discard(task_id)
+                self._pending_remove.discard(task_id)
+                removed.append(task_id)
+        if removed:
+            try:
+                self.store.delete_many(removed)
+            except Exception:  # noqa: BLE001 - 写库失败也要保证界面同步移除
+                pass
+            for task_id in removed:
+                self.task_removed.emit(task_id)
+        for task_id in deferred:
+            self.task_changed.emit(task_id)
 
     def pause_all(self) -> None:
         for task in self.tasks():
@@ -286,8 +301,7 @@ class TransferManager(QObject):
         """按状态清除任务，返回被清除的数量。"""
         with self._lock:
             ids = [t.id for t in self._tasks.values() if t.state in states]
-        for task_id in ids:
-            self.remove(task_id)
+        self.remove_many(ids)
         return len(ids)
 
     def count_tasks(self, states: set[TaskState]) -> int:
@@ -305,8 +319,7 @@ class TransferManager(QObject):
 
     def clear_all(self) -> None:
         """清空任务列表（不影响已完成的本地文件）。"""
-        for task in self.tasks():
-            self.remove(task.id)
+        self.remove_many([task.id for task in self.tasks()])
 
     def shutdown(self) -> None:
         with self._lock:
