@@ -201,6 +201,27 @@ struct TasksDto {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ClassifiedPaths {
+    files: Vec<String>,
+    folders: Vec<String>,
+}
+
+#[tauri::command]
+fn classify_paths(paths: Vec<String>) -> ClassifiedPaths {
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    for path in paths {
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => folders.push(path),
+            Ok(_) => files.push(path),
+            Err(_) => {}
+        }
+    }
+    ClassifiedPaths { files, folders }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SettingsDto {
     max_concurrent: usize,
     segments_per_task: usize,
@@ -950,6 +971,7 @@ fn main() {
             pick_folder,
             pick_directory,
             open_path,
+            classify_paths,
         ])
         .build(tauri::generate_context!())
         .expect("启动飞牛云盘失败")

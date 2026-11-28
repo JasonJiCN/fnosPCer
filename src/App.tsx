@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, RefreshCw, Server, Wifi } from "lucide-react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { Loader2, RefreshCw, Server, UploadCloud, Wifi } from "lucide-react";
 import {
   api,
   baseName,
@@ -79,7 +80,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [transferOpen, setTransferOpen] = useState(true);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [dragActive, setDragActive] = useState(false);
   const toastId = useRef(0);
+  const taskStates = useRef<Map<string, string>>(new Map());
+  const dropHandler = useRef<(paths: string[]) => void>(() => {});
 
   const stats = useMemo(() => deriveStats(tasks), [tasks]);
 
@@ -98,6 +102,22 @@ export default function App() {
 
   const fail = (error: unknown, title = "操作失败") => {
     pushToast(title, errorText(error), "error");
+  };
+
+  /** 记录任务状态；上传刚完成时刷新当前目录，让新文件立刻出现。 */
+  const noteTasks = (list: Task[]) => {
+    let refresh = false;
+    for (const task of list) {
+      if (
+        task.state === "completed" &&
+        task.kind === "upload" &&
+        taskStates.current.get(task.id) !== "completed"
+      ) {
+        refresh = true;
+      }
+      taskStates.current.set(task.id, task.state);
+    }
+    if (refresh) setRefreshKey((value) => value + 1);
   };
 
   // 启动：加载连接、设置与任务，并订阅后端事件
@@ -120,6 +140,7 @@ export default function App() {
     const listeners = Promise.all([
       onTaskList((payload) => {
         setTasks(payload.tasks);
+        noteTasks(payload.tasks);
       }),
       onTaskChanged((task) => {
         setTasks((previous) => {
@@ -129,6 +150,7 @@ export default function App() {
           next[index] = task;
           return next;
         });
+        noteTasks([task]);
       }),
       onToast((payload) => pushToast(payload.title, payload.message, "info")),
     ]);
@@ -165,6 +187,32 @@ export default function App() {
       cancelled = true;
     };
   }, [activeId, path, refreshKey]);
+
+  // 接收从访达拖入窗口的文件/文件夹
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          setDragActive(true);
+        } else if (payload.type === "leave") {
+          setDragActive(false);
+        } else if (payload.type === "drop") {
+          setDragActive(false);
+          dropHandler.current(payload.paths);
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const refresh = () => setRefreshKey((value) => value + 1);
 
@@ -282,6 +330,22 @@ export default function App() {
     }
   };
 
+  const handleExternalDrop = async (paths: string[]) => {
+    if (!paths.length) return;
+    if (!activeId) {
+      pushToast("请先选择服务器", "拖入的文件需要上传到当前服务器目录", "error");
+      return;
+    }
+    try {
+      const { files, folders } = await api.classifyPaths(paths);
+      if (!files.length && !folders.length) return;
+      await beginUpload(files, folders);
+    } catch (error) {
+      fail(error, "拖拽上传失败");
+    }
+  };
+  dropHandler.current = handleExternalDrop;
+
   const uploadFiles = async () => {
     const picked = await api.pickFiles();
     if (picked.length) await beginUpload(picked, []);
@@ -328,6 +392,18 @@ export default function App() {
       pushToast("已删除", `${items.length} 项`, "success");
     } catch (error) {
       fail(error, "删除失败");
+    }
+  };
+
+  const moveEntries = async (paths: string[], dest: string) => {
+    if (!activeId) return;
+    try {
+      await api.moveEntries(activeId, paths, dest);
+      setSelected(new Set());
+      refresh();
+      pushToast("已移动", `${paths.length} 项 → ${dest}`, "success");
+    } catch (error) {
+      fail(error, "移动失败");
     }
   };
 
@@ -484,6 +560,7 @@ export default function App() {
           onNewFolder={() => setDialog({ type: "new-folder" })}
           onRename={(entry) => setDialog({ type: "rename", entry })}
           onDelete={(items) => setDialog({ type: "delete", entries: items })}
+          onMove={moveEntries}
           onRefresh={refresh}
         />
 
@@ -585,6 +662,20 @@ export default function App() {
           await runUpload(dialog.files, dialog.folders, mode, renamed, dialog.conflicts);
         }}
       />
+
+      {dragActive ? (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-primary/[0.04]">
+          <div className="rounded-2xl border-2 border-dashed border-primary bg-white/95 px-14 py-10 text-center shadow-2xl animate-fade-in">
+            <UploadCloud className="mx-auto h-11 w-11 text-primary" />
+            <div className="mt-3 text-[17px] font-semibold text-foreground">
+              松开即可上传
+            </div>
+            <div className="mt-1 text-[13px] text-muted-foreground">
+              {activeConnection ? `上传到 ${path}` : "请先选择一个服务器"}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="pointer-events-none fixed bottom-4 right-4 z-[70] flex w-[320px] flex-col gap-2">
         {toasts.map((item) => (

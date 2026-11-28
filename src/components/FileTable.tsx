@@ -39,6 +39,7 @@ interface FileTableProps {
   onNewFolder: () => void;
   onRename: (entry: Entry) => void;
   onDelete: (entries: Entry[]) => void;
+  onMove: (paths: string[], dest: string) => void;
   onRefresh: () => void;
 }
 
@@ -73,10 +74,12 @@ export function FileTable({
   onNewFolder,
   onRename,
   onDelete,
+  onMove,
   onRefresh,
 }: FileTableProps) {
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ x: number; y: number; entry?: Entry } | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const anchor = useRef<number>(-1);
 
   const visible = useMemo(() => {
@@ -279,8 +282,45 @@ export function FileTable({
               return (
                 <div
                   key={entry.path}
+                  draggable
                   onClick={(event) => handleRowClick(event, entry, index)}
                   onDoubleClick={() => onOpen(entry)}
+                  onDragStart={(event) => {
+                    const picked = selected.has(entry.path) ? selectedEntries() : [entry];
+                    if (!selected.has(entry.path)) onSelectionChange(new Set([entry.path]));
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData(
+                      "application/x-fnos-paths",
+                      JSON.stringify(picked.map((item) => item.path)),
+                    );
+                  }}
+                  onDragEnd={() => setDropTarget(null)}
+                  onDragOver={(event) => {
+                    if (!entry.isDir) return;
+                    if (!event.dataTransfer.types.includes("application/x-fnos-paths")) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "move";
+                    if (dropTarget !== entry.path) setDropTarget(entry.path);
+                  }}
+                  onDragLeave={() => {
+                    if (dropTarget === entry.path) setDropTarget(null);
+                  }}
+                  onDrop={(event) => {
+                    if (!entry.isDir) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setDropTarget(null);
+                    try {
+                      const raw = event.dataTransfer.getData("application/x-fnos-paths");
+                      const paths: string[] = JSON.parse(raw || "[]");
+                      const valid = paths.filter(
+                        (item) => item !== entry.path && !entry.path.startsWith(`${item}/`),
+                      );
+                      if (valid.length) onMove(valid, entry.path);
+                    } catch {
+                      // 忽略非本应用产生的拖拽数据
+                    }
+                  }}
                   onContextMenu={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
@@ -290,6 +330,7 @@ export function FileTable({
                   className={cn(
                     "grid cursor-default grid-cols-[minmax(0,1fr)_110px_170px_110px] items-center gap-3 border-b border-border/50 px-4 py-[9px] text-[14px] transition-colors",
                     active ? "bg-accent" : "hover:bg-secondary/50",
+                    dropTarget === entry.path && "bg-accent ring-2 ring-inset ring-primary/60",
                   )}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -320,6 +361,7 @@ export function FileTable({
           <span>
             {entries.length} 项
             {selected.size ? ` · 已选 ${selected.size} 项` : ""}
+            <span className="ml-2 text-muted-foreground/70">拖拽文件到窗口可上传</span>
           </span>
           <span>{connection ? connection.describe : "未连接"}</span>
         </div>

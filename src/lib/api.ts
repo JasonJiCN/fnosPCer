@@ -106,6 +106,11 @@ export interface Conflict {
   suggestion: string;
 }
 
+export interface ClassifiedPaths {
+  files: string[];
+  folders: string[];
+}
+
 export interface DownloadItem {
   path: string;
   name: string;
@@ -166,6 +171,8 @@ export const api = {
   pickFiles: () => invoke<string[]>("pick_files"),
   pickFolder: () => invoke<string[]>("pick_folder"),
   pickDirectory: () => invoke<string | null>("pick_directory"),
+  classifyPaths: (paths: string[]) =>
+    invoke<ClassifiedPaths>("classify_paths", { paths }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
 };
 
