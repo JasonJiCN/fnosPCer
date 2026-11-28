@@ -5,23 +5,18 @@ import {
   api,
   baseName,
   errorText,
-  onTaskChanged,
-  onTaskList,
   onToast,
-  type Conflict,
   type Connection,
   type ConnectionInput,
   type Entry,
   type Settings,
-  type Stats,
-  type Task,
 } from "@/lib/api";
 import { Sidebar } from "@/components/Sidebar";
 import { FileTable } from "@/components/FileTable";
 import { Transfers } from "@/components/Transfers";
+import { TaskProvider } from "@/components/TaskProvider";
 import {
   ConfirmDialog,
-  ConflictDialog,
   ConnectionDialog,
   PromptDialog,
   SettingsDialog,
@@ -36,7 +31,6 @@ type DialogState =
   | { type: "rename"; entry: Entry }
   | { type: "delete"; entries: Entry[] }
   | { type: "delete-connection"; connection: Connection }
-  | { type: "conflict"; conflicts: Conflict[]; files: string[]; folders: string[] }
   | null;
 
 interface Toast {
@@ -44,25 +38,6 @@ interface Toast {
   title: string;
   message: string;
   tone: "success" | "error" | "info";
-}
-
-/** 用任务列表实时推导统计，避免后端事件缺失时侧栏数字滞后。 */
-function deriveStats(tasks: Task[]): Stats {
-  let running = 0;
-  let queued = 0;
-  let paused = 0;
-  let speed = 0;
-  for (const task of tasks) {
-    if (task.state === "running") {
-      running += 1;
-      speed += task.speed;
-    } else if (task.state === "queued") {
-      queued += 1;
-    } else if (task.state === "paused") {
-      paused += 1;
-    }
-  }
-  return { speed, running, queued, paused, total: tasks.length };
 }
 
 export default function App() {
@@ -74,7 +49,6 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [tasks, setTasks] = useState<Task[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [busy, setBusy] = useState(false);
@@ -82,10 +56,8 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const toastId = useRef(0);
-  const taskStates = useRef<Map<string, string>>(new Map());
+  const lastNotice = useRef(0);
   const dropHandler = useRef<(paths: string[]) => void>(() => {});
-
-  const stats = useMemo(() => deriveStats(tasks), [tasks]);
 
   const activeConnection = useMemo(
     () => connections.find((item) => item.id === activeId) ?? null,
@@ -104,23 +76,7 @@ export default function App() {
     pushToast(title, errorText(error), "error");
   };
 
-  /** 记录任务状态；上传刚完成时刷新当前目录，让新文件立刻出现。 */
-  const noteTasks = (list: Task[]) => {
-    let refresh = false;
-    for (const task of list) {
-      if (
-        task.state === "completed" &&
-        task.kind === "upload" &&
-        taskStates.current.get(task.id) !== "completed"
-      ) {
-        refresh = true;
-      }
-      taskStates.current.set(task.id, task.state);
-    }
-    if (refresh) setRefreshKey((value) => value + 1);
-  };
-
-  // 启动：加载连接、设置与任务，并订阅后端事件
+  // 启动：加载连接与设置，并订阅后端提示
   useEffect(() => {
     let disposed = false;
     api
@@ -129,7 +85,6 @@ export default function App() {
         if (disposed) return;
         setConnections(data.connections);
         setSettings(data.settings);
-        setTasks(data.tasks);
         if (data.connections.length) setActiveId(data.connections[0].id);
       })
       .catch((error) => fail(error, "初始化失败"))
@@ -137,27 +92,17 @@ export default function App() {
         if (!disposed) setBooting(false);
       });
 
-    const listeners = Promise.all([
-      onTaskList((payload) => {
-        setTasks(payload.tasks);
-        noteTasks(payload.tasks);
-      }),
-      onTaskChanged((task) => {
-        setTasks((previous) => {
-          const index = previous.findIndex((item) => item.id === task.id);
-          if (index === -1) return [...previous, task];
-          const next = previous.slice();
-          next[index] = task;
-          return next;
-        });
-        noteTasks([task]);
-      }),
-      onToast((payload) => pushToast(payload.title, payload.message, "info")),
-    ]);
+    const listener = onToast((payload) => {
+      // 大文件夹传输会连续产生完成提示，做一点节流避免刷屏
+      const now = Date.now();
+      if (now - lastNotice.current < 250) return;
+      lastNotice.current = now;
+      pushToast(payload.title, payload.message, "info");
+    });
 
     return () => {
       disposed = true;
-      listeners.then((items) => items.forEach((unlisten) => unlisten()));
+      listener.then((unlisten) => unlisten());
     };
   }, []);
 
@@ -292,41 +237,31 @@ export default function App() {
     }
   };
 
-  const runUpload = async (
-    files: string[],
-    folders: string[],
-    mode: Settings["uploadConflict"],
-    renamed: Map<string, string>,
-    conflicts: Conflict[] = [],
-  ) => {
+  const startUpload = async (files: string[], folders: string[]) => {
     if (!activeId) return;
-    const skip = new Set(conflicts.map((item) => item.name));
-    const payload = files
-      .filter((local) => mode !== "skip" || !skip.has(baseName(local)))
-      .map((local) => ({
-        local,
-        name: mode === "rename" ? renamed.get(baseName(local)) ?? baseName(local) : baseName(local),
-      }));
     try {
+      // 同名文件按设置里的策略自动处理，不再弹窗打断
+      const conflicts = files.length ? await api.uploadCheck(activeId, path, files) : [];
+      const mode = settings?.uploadConflict ?? "rename";
+      const skip = new Set(conflicts.map((item) => item.name));
+      const renamed = new Map(
+        mode === "rename"
+          ? conflicts.map((item) => [item.name, item.suggestion] as [string, string])
+          : [],
+      );
+      const payload = files
+        .filter((local) => mode !== "skip" || !skip.has(baseName(local)))
+        .map((local) => ({
+          local,
+          name: mode === "rename" ? renamed.get(baseName(local)) ?? baseName(local) : baseName(local),
+        }));
       const count = await api.uploadStart(activeId, path, payload, folders, mode);
-      pushToast("已加入上传任务", `${count} 项`, "success");
+      const policy = mode === "skip" ? "跳过" : mode === "overwrite" ? "覆盖" : "重命名";
+      const extra = conflicts.length ? `，${conflicts.length} 个同名文件按「${policy}」处理` : "";
+      pushToast("已加入上传任务", `${count} 项${extra}`, "success");
       setTransferOpen(true);
     } catch (error) {
       fail(error, "上传失败");
-    }
-  };
-
-  const beginUpload = async (files: string[], folders: string[]) => {
-    if (!activeId) return;
-    try {
-      const conflicts = files.length ? await api.uploadCheck(activeId, path, files) : [];
-      if (conflicts.length) {
-        setDialog({ type: "conflict", conflicts, files, folders });
-      } else {
-        await runUpload(files, folders, settings?.uploadConflict ?? "rename", new Map());
-      }
-    } catch (error) {
-      fail(error, "检查同名文件失败");
     }
   };
 
@@ -339,7 +274,7 @@ export default function App() {
     try {
       const { files, folders } = await api.classifyPaths(paths);
       if (!files.length && !folders.length) return;
-      await beginUpload(files, folders);
+      await startUpload(files, folders);
     } catch (error) {
       fail(error, "拖拽上传失败");
     }
@@ -348,12 +283,12 @@ export default function App() {
 
   const uploadFiles = async () => {
     const picked = await api.pickFiles();
-    if (picked.length) await beginUpload(picked, []);
+    if (picked.length) await startUpload(picked, []);
   };
 
   const uploadFolders = async () => {
     const picked = await api.pickFolder();
-    if (picked.length) await beginUpload([], picked);
+    if (picked.length) await startUpload([], picked);
   };
 
   const createFolder = async (name: string) => {
@@ -449,11 +384,16 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-background">
+    <TaskProvider
+      onUploadsFinished={() => {
+        setRefreshKey((value) => value + 1);
+        pushToast("上传完成", "这一批文件已全部上传", "success");
+      }}
+    >
+      <div className="flex h-screen w-screen overflow-hidden bg-background">
       <Sidebar
         connections={connections}
         activeId={activeId}
-        stats={stats}
         onSelect={(id) => {
           if (id === activeId) return;
           setActiveId(id);
@@ -565,8 +505,6 @@ export default function App() {
         />
 
         <Transfers
-          tasks={tasks}
-          stats={stats}
           open={transferOpen}
           onToggle={() => setTransferOpen((value) => !value)}
           onAction={taskAction}
@@ -646,23 +584,6 @@ export default function App() {
         }}
       />
 
-      <ConflictDialog
-        open={dialog?.type === "conflict"}
-        conflicts={dialog?.type === "conflict" ? dialog.conflicts : []}
-        defaultMode={settings?.uploadConflict ?? "rename"}
-        onClose={() => setDialog(null)}
-        onConfirm={async (mode) => {
-          if (dialog?.type !== "conflict") return;
-          const renamed = new Map(
-            mode === "rename"
-              ? dialog.conflicts.map((item) => [item.name, item.suggestion] as [string, string])
-              : [],
-          );
-          setDialog(null);
-          await runUpload(dialog.files, dialog.folders, mode, renamed, dialog.conflicts);
-        }}
-      />
-
       {dragActive ? (
         <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-primary/[0.04]">
           <div className="rounded-2xl border-2 border-dashed border-primary bg-white/95 px-14 py-10 text-center shadow-2xl animate-fade-in">
@@ -708,6 +629,7 @@ export default function App() {
           </div>
         ))}
       </div>
-    </div>
+      </div>
+    </TaskProvider>
   );
 }

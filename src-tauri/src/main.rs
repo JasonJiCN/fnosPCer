@@ -3,8 +3,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use fnos_pcer_lib::backends::base::join_path;
 use fnos_pcer_lib::backends::{create_backend, parent_path, StorageBackend};
@@ -172,6 +173,16 @@ impl From<&TransferTask> for TaskDto {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+struct ProgressDto {
+    id: String,
+    transferred: u64,
+    progress: f64,
+    speed: f64,
+    state: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct StatsDto {
     speed: f64,
     running: usize,
@@ -251,8 +262,6 @@ fn settings_dto(config: &AppConfig) -> SettingsDto {
 struct BootstrapDto {
     connections: Vec<ConnectionDto>,
     settings: SettingsDto,
-    tasks: Vec<TaskDto>,
-    stats: StatsDto,
 }
 
 #[derive(Serialize)]
@@ -767,7 +776,6 @@ fn open_path(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn bootstrap(state: State<'_, AppState>) -> BootstrapDto {
-    let payload = tasks_payload(&state.manager);
     BootstrapDto {
         connections: state
             .connections
@@ -778,8 +786,6 @@ fn bootstrap(state: State<'_, AppState>) -> BootstrapDto {
             .map(ConnectionDto::from)
             .collect(),
         settings: settings_dto(&state.config.lock().unwrap()),
-        tasks: payload.tasks,
-        stats: payload.stats,
     }
 }
 
@@ -822,23 +828,79 @@ fn spawn_event_bridge(app: AppHandle, manager: Arc<TransferManager>, events: Rec
     std::thread::Builder::new()
         .name("fnos-events".into())
         .spawn(move || {
-            while let Ok(event) = events.recv() {
-                match event {
-                    ManagerEvent::TaskListChanged => {
-                        let _ = app.emit("tasks", tasks_payload(&manager));
+            let mut last_progress = Instant::now();
+            let mut last_list: Option<Instant> = None;
+            let mut list_dirty = false;
+            let mut changed_ids: Vec<String> = Vec::new();
+            let mut last_changed = Instant::now();
+            loop {
+                match events.recv_timeout(Duration::from_millis(100)) {
+                    Ok(ManagerEvent::TaskListChanged) | Ok(ManagerEvent::TaskRemoved(_)) => {
+                        list_dirty = true;
                     }
-                    ManagerEvent::TaskChanged(id) => {
-                        if let Some(task) = manager.task(&id) {
-                            let _ = app.emit("task", TaskDto::from(&task));
+                    Ok(ManagerEvent::TaskChanged(id)) => {
+                        if !changed_ids.contains(&id) {
+                            changed_ids.push(id);
                         }
                     }
-                    ManagerEvent::TaskRemoved(_) => {
-                        let _ = app.emit("tasks", tasks_payload(&manager));
+                    Ok(ManagerEvent::Notice(title, message)) => {
+                        // 批量传输时逐条完成提示会刷屏，只保留错误/警告和少量任务时的提示
+                        let important =
+                            title != "info" || manager.task_count() < 100;
+                        if important {
+                            let _ = app.emit(
+                                "toast",
+                                serde_json::json!({ "title": title, "message": message }),
+                            );
+                        }
                     }
-                    ManagerEvent::Notice(title, message) => {
-                        let _ = app.emit("toast", serde_json::json!({ "title": title, "message": message }));
+                    Ok(ManagerEvent::Repaint) => {}
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+
+                // 单个任务状态变化合并推送，避免小文件批量传输时事件洪峰
+                if !changed_ids.is_empty()
+                    && last_changed.elapsed() >= Duration::from_millis(200)
+                {
+                    let ids = std::mem::take(&mut changed_ids);
+                    let updates: Vec<TaskDto> = ids
+                        .iter()
+                        .filter_map(|id| manager.task(id))
+                        .map(|task| TaskDto::from(&task))
+                        .collect();
+                    if !updates.is_empty() {
+                        let _ = app.emit("task-batch", updates);
                     }
-                    ManagerEvent::Repaint => {}
+                    last_changed = Instant::now();
+                }
+
+                // 全量任务列表很重（可能上万条），合并到最多 ~1.5 次/秒
+                if list_dirty
+                    && last_list.map(|at| at.elapsed() >= Duration::from_millis(600)).unwrap_or(true)
+                {
+                    let _ = app.emit("tasks", tasks_payload(&manager));
+                    list_dirty = false;
+                    last_list = Some(Instant::now());
+                }
+
+                // 传输中每 ~300ms 只推送运行中的任务进度，空闲时不产生事件
+                if last_progress.elapsed() >= Duration::from_millis(300) {
+                    let (running, _) = manager.progress_snapshot();
+                    if !running.is_empty() {
+                        let items: Vec<ProgressDto> = running
+                            .iter()
+                            .map(|task| ProgressDto {
+                                id: task.id.clone(),
+                                transferred: task.transferred,
+                                progress: task.progress(),
+                                speed: task.speed,
+                                state: task.state.as_str().to_string(),
+                            })
+                            .collect();
+                        let _ = app.emit("progress", items);
+                    }
+                    last_progress = Instant::now();
                 }
             }
         })

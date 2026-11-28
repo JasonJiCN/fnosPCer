@@ -12,13 +12,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Stats, Task } from "@/lib/api";
 import { cn, formatBytes, formatSpeed, progressClass, stateColor } from "@/lib/utils";
 import { Button, Progress } from "@/components/ui";
+import { useTaskStore } from "@/components/TaskProvider";
 
 interface TransfersProps {
-  tasks: Task[];
-  stats: Stats;
   open: boolean;
   onToggle: () => void;
   onAction: (id: string, action: string) => void;
@@ -27,7 +25,10 @@ interface TransfersProps {
 
 type Tab = "all" | "download" | "upload";
 
-export function Transfers({ tasks, stats, open, onToggle, onAction, onGlobal }: TransfersProps) {
+const MAX_ROWS = 200;
+
+export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps) {
+  const { tasks, stats } = useTaskStore();
   const [tab, setTab] = useState<Tab>("all");
 
   const filtered = useMemo(
@@ -35,9 +36,15 @@ export function Transfers({ tasks, stats, open, onToggle, onAction, onGlobal }: 
     [tasks, tab],
   );
 
-  const active = tasks.filter((task) =>
-    ["queued", "running", "paused"].includes(task.state),
-  ).length;
+  // 历史任务可能上万条，界面最多渲染 200 行，避免 DOM 过大导致卡顿
+  const visible = useMemo(() => {
+    const isActive = (task: (typeof filtered)[number]) =>
+      task.state === "running" || task.state === "queued" || task.state === "paused";
+    const activeTasks = filtered.filter(isActive);
+    const finishedTasks = filtered.filter((task) => !isActive(task));
+    if (activeTasks.length >= MAX_ROWS) return activeTasks.slice(0, MAX_ROWS);
+    return [...activeTasks, ...finishedTasks.slice(-(MAX_ROWS - activeTasks.length))];
+  }, [filtered]);
 
   const tabs: { key: Tab; label: string; count: number }[] = [
     { key: "all", label: "全部", count: tasks.length },
@@ -60,7 +67,8 @@ export function Transfers({ tasks, stats, open, onToggle, onAction, onGlobal }: 
           )}
         </button>
         <span className="text-[12.5px] text-muted-foreground">
-          {active ? `${active} 个进行中` : "暂无进行中的任务"} · {formatSpeed(stats.speed)}
+          {stats.running ? `${stats.running} 个传输中` : "暂无进行中的任务"} ·{" "}
+          {formatSpeed(stats.speed)}
         </span>
 
         <div className="ml-2 flex items-center gap-0.5 rounded-lg bg-secondary/70 p-0.5">
@@ -101,7 +109,8 @@ export function Transfers({ tasks, stats, open, onToggle, onAction, onGlobal }: 
               <p className="mt-2 text-[13px]">还没有传输任务</p>
             </div>
           ) : (
-            filtered.map((task) => {
+            <>
+              {visible.map((task) => {
               const running = task.state === "running";
               const finished = ["completed", "failed", "canceled"].includes(task.state);
               return (
@@ -214,7 +223,13 @@ export function Transfers({ tasks, stats, open, onToggle, onAction, onGlobal }: 
                   </div>
                 </div>
               );
-            })
+            })}
+              {filtered.length > visible.length ? (
+                <div className="px-4 py-2 text-center text-[12px] text-muted-foreground">
+                  仅显示 {visible.length} / {filtered.length} 项
+                </div>
+              ) : null}
+            </>
           )}
         </div>
       ) : null}

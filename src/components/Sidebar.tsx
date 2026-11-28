@@ -9,15 +9,15 @@ import {
   Settings2,
   Trash2,
 } from "lucide-react";
-import type { Connection, Stats } from "@/lib/api";
+import type { Connection } from "@/lib/api";
 import { formatSpeed } from "@/lib/utils";
 import { Button, ContextMenu } from "@/components/ui";
+import { useTaskStore } from "@/components/TaskProvider";
 import { cn } from "@/lib/utils";
 
 interface SidebarProps {
   connections: Connection[];
   activeId: string | null;
-  stats: Stats;
   onSelect: (id: string) => void;
   onAdd: () => void;
   onEdit: (connection: Connection) => void;
@@ -29,7 +29,6 @@ interface SidebarProps {
 export function Sidebar({
   connections,
   activeId,
-  stats,
   onSelect,
   onAdd,
   onEdit,
@@ -37,6 +36,7 @@ export function Sidebar({
   onTest,
   onOpenSettings,
 }: SidebarProps) {
+  const { stats } = useTaskStore();
   const [menu, setMenu] = useState<{
     x: number;
     y: number;

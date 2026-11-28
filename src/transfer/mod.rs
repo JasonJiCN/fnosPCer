@@ -171,7 +171,18 @@ impl TransferManager {
             .count()
     }
 
+    /// 任务总数（含历史记录），用于判断是否需要抑制逐条完成提示。
+    pub fn task_count(&self) -> usize {
+        self.inner.lock().unwrap().tasks.len()
+    }
+
     pub fn stats(&self) -> Stats {
+        self.progress_snapshot().1
+    }
+
+    /// 传输进度快照：只返回运行中的任务，供界面高频刷新使用。
+    /// 上万条历史任务不再全量推送，避免界面卡死。
+    pub fn progress_snapshot(&self) -> (Vec<TransferTask>, Stats) {
         let mut inner = self.inner.lock().unwrap();
         let now = Instant::now();
         let elapsed = inner
@@ -181,6 +192,7 @@ impl TransferManager {
             .max(0.15);
         inner.last_tick = Some(now);
         let mut stats = Stats::default();
+        let mut running_ids: Vec<String> = Vec::new();
         let ids: Vec<String> = inner.tasks.keys().cloned().collect();
         for id in ids {
             let Some((state, transferred)) = inner
@@ -199,17 +211,24 @@ impl TransferManager {
             if let Some(task) = inner.tasks.get_mut(&id) {
                 task.speed = speed;
             }
-            inner.last_bytes.insert(id, transferred);
+            inner.last_bytes.insert(id.clone(), transferred);
             stats.speed += speed;
             match state {
-                TaskState::Running => stats.running += 1,
+                TaskState::Running => {
+                    stats.running += 1;
+                    running_ids.push(id);
+                }
                 TaskState::Queued => stats.queued += 1,
                 TaskState::Paused => stats.paused += 1,
                 _ => {}
             }
             stats.total += 1;
         }
-        stats
+        let running = running_ids
+            .iter()
+            .filter_map(|id| inner.tasks.get(id).cloned())
+            .collect();
+        (running, stats)
     }
 
     // ------------------------------------------------------------------

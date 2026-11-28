@@ -1,17 +1,8 @@
 import { useEffect, useState } from "react";
 import { FolderOpen, ShieldAlert } from "lucide-react";
-import type { Conflict, Connection, ConnectionInput, Settings } from "@/lib/api";
+import type { Connection, ConnectionInput, Settings } from "@/lib/api";
 import { api } from "@/lib/api";
-import {
-  Badge,
-  Button,
-  Field,
-  Input,
-  Modal,
-  Select,
-  Switch,
-} from "@/components/ui";
-import { cn } from "@/lib/utils";
+import { Button, Field, Input, Modal, Select, Switch } from "@/components/ui";
 
 // ---------------------------------------------------------------------------
 // 连接编辑
@@ -448,120 +439,6 @@ export function ConfirmDialog({
       <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-muted-foreground">
         {message}
       </p>
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// 上传同名冲突
-// ---------------------------------------------------------------------------
-
-export function ConflictDialog({
-  open,
-  conflicts,
-  defaultMode,
-  onClose,
-  onConfirm,
-}: {
-  open: boolean;
-  conflicts: Conflict[];
-  defaultMode: Settings["uploadConflict"];
-  onClose: () => void;
-  onConfirm: (mode: Settings["uploadConflict"]) => Promise<void>;
-}) {
-  const [mode, setMode] = useState(defaultMode);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (open) setMode(defaultMode);
-  }, [open, defaultMode]);
-
-  const options: { key: Settings["uploadConflict"]; title: string; desc: string }[] = [
-    { key: "rename", title: "自动重命名", desc: "保留远程已有文件，新文件另存为 name(1).ext" },
-    { key: "overwrite", title: "覆盖", desc: "用本次上传的文件替换远程同名文件" },
-    { key: "skip", title: "跳过", desc: "不传输这些同名文件，保留远程原文件" },
-  ];
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="目标文件夹已有同名文件"
-      description={`共 ${conflicts.length} 个文件与远程目录重名`}
-      width={520}
-      footer={
-        <>
-          <Button onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button
-            variant="primary"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await onConfirm(mode);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            开始上传
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-3">
-        <div className="max-h-[180px] space-y-1 overflow-y-auto rounded-lg border border-border bg-[hsl(220_33%_98%)] p-2.5">
-          {conflicts.slice(0, 100).map((item) => (
-            <div key={item.name} className="flex items-center gap-2 text-[13px]">
-              <span className="truncate text-foreground">{item.name}</span>
-              <span className="text-muted-foreground">→</span>
-              <Badge tone="primary" className="shrink-0 font-mono">
-                {item.suggestion}
-              </Badge>
-            </div>
-          ))}
-          {conflicts.length > 100 ? (
-            <div className="pt-1 text-[12px] text-muted-foreground">
-              还有 {conflicts.length - 100} 个文件…
-            </div>
-          ) : null}
-        </div>
-
-        <div className="space-y-1.5">
-          {options.map((option) => (
-            <button
-              key={option.key}
-              onClick={() => setMode(option.key)}
-              className={cn(
-                "flex w-full items-start gap-3 rounded-lg border px-3.5 py-2.5 text-left transition-colors",
-                mode === option.key
-                  ? "border-primary/40 bg-accent"
-                  : "border-border hover:bg-secondary/60",
-              )}
-            >
-              <span
-                className={cn(
-                  "mt-1 h-3.5 w-3.5 shrink-0 rounded-full border-2",
-                  mode === option.key ? "border-primary bg-primary" : "border-[hsl(220_16%_80%)]",
-                )}
-              />
-              <span>
-                <span className="block text-[14px] font-medium text-foreground">
-                  {option.title}
-                  {option.key === "rename" ? (
-                    <Badge tone="success" className="ml-1.5">
-                      默认
-                    </Badge>
-                  ) : null}
-                </span>
-                <span className="block text-[12.5px] text-muted-foreground">{option.desc}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
     </Modal>
   );
 }

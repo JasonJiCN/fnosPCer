@@ -96,9 +96,17 @@ export interface Settings {
   uploadConflict: "skip" | "overwrite" | "rename";
 }
 
-export interface Bootstrap extends TasksPayload {
+export interface Bootstrap {
   connections: Connection[];
   settings: Settings;
+}
+
+export interface TaskProgress {
+  id: string;
+  transferred: number;
+  progress: number;
+  speed: number;
+  state: TaskState;
 }
 
 export interface Conflict {
@@ -182,6 +190,16 @@ export function onTaskList(handler: (payload: TasksPayload) => void): Promise<Un
 
 export function onTaskChanged(handler: (task: Task) => void): Promise<UnlistenFn> {
   return listen<Task>("task", (event) => handler(event.payload));
+}
+
+export function onTaskBatch(handler: (tasks: Task[]) => void): Promise<UnlistenFn> {
+  return listen<Task[]>("task-batch", (event) => handler(event.payload));
+}
+
+export function onProgress(
+  handler: (items: TaskProgress[]) => void,
+): Promise<UnlistenFn> {
+  return listen<TaskProgress[]>("progress", (event) => handler(event.payload));
 }
 
 export function onToast(
