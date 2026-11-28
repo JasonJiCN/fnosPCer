@@ -1,0 +1,34 @@
+[package]
+name = "fnos-pcer"
+version = "0.3.0"
+edition = "2021"
+description = "飞牛云盘桌面客户端核心库（供 Tauri 前端复用）"
+
+[lib]
+name = "fnos_pcer_lib"
+path = "src/lib.rs"
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "charset"] }
+quick-xml = "0.36"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+hmac = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+percent-encoding = "2"
+url = "2"
+chrono = "0.4"
+anyhow = "1"
+dirs = "5"
+ssh2 = { version = "0.9", features = ["vendored-openssl"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
