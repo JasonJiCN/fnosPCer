@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crate::backends::{create_backend, BackendError, StorageBackend};
 use crate::config::{AppConfig, ConnectionStore};
 use crate::db::TaskStore;
-use crate::models::{now_secs, Connection, Segment, TaskKind, TaskState, TransferTask};
+use crate::models::{now_secs, Connection, Protocol, Segment, TaskKind, TaskState, TransferTask};
 use crate::paths::{ensure_dir, safe_local_name};
 
 pub const MIN_SEGMENT: u64 = 4 * 1024 * 1024;
@@ -1008,11 +1008,21 @@ impl TransferManager {
             .unwrap_or("/");
         backend.mkdirs(parent)?;
 
-        let known_unsupported = connection
+        // 首次上传时实测服务器是否真能续写：WebDAV 协议本身没有断点续传标准，
+        // 有些服务器会忽略 Content-Range 直接覆盖，必须先探测再决定策略。
+        let mut known_unsupported = connection
             .extra
             .get("partial_put")
             .and_then(|value| value.as_bool())
             == Some(false);
+        if !known_unsupported
+            && connection.protocol == Protocol::Webdav
+            && connection.extra.get("partial_put").is_none()
+        {
+            let supported = backend.probe_partial_upload(parent);
+            self.set_connection_partial(&connection.id, supported);
+            known_unsupported = !supported;
+        }
         if known_unsupported {
             self.update_task(&task.id, |item| item.resumable = false);
         }
@@ -1141,11 +1151,15 @@ impl TransferManager {
     }
 
     fn set_connection_unsupported(&self, connection_id: &str) {
+        self.set_connection_partial(connection_id, false);
+    }
+
+    fn set_connection_partial(&self, connection_id: &str, supported: bool) {
         let mut store = self.connections.lock().unwrap();
         if let Some(mut connection) = store.get(connection_id) {
             connection
                 .extra
-                .insert("partial_put".to_string(), serde_json::Value::Bool(false));
+                .insert("partial_put".to_string(), serde_json::Value::Bool(supported));
             store.upsert(connection);
         }
     }

@@ -158,6 +158,23 @@ impl WebDavBackend {
         Err(BackendError::Storage("重定向次数过多".into()))
     }
 
+    /// 直接 PUT 一段数据；`range` 存在时带上 Content-Range（用于分片写入）。
+    fn put_bytes(&self, path: &str, data: &[u8], range: Option<&str>) -> Result<StatusCode> {
+        let mut request = self
+            .client
+            .put(self.url(path))
+            .header("Authorization", &self.auth)
+            .header("Content-Type", "application/octet-stream")
+            .body(data.to_vec());
+        if let Some(value) = range {
+            request = request.header("Content-Range", value.to_string());
+        }
+        let response = request
+            .send()
+            .map_err(|exc| BackendError::Storage(format!("网络错误：{}", exc)))?;
+        Ok(response.status())
+    }
+
     fn propfind(&self, path: &str, depth: u8) -> Result<Vec<DavItem>> {
         let response = self.send(
             "PROPFIND",
@@ -338,6 +355,40 @@ impl StorageBackend for WebDavBackend {
             offset,
             total,
         }))
+    }
+
+    /// 实测能否「接着已有文件继续写」：先写 16 字节，再用 Content-Range 追加 2 字节，
+    /// 最后检查文件是否为 18 字节。部分服务器（如 fnOS 的 WebDAV）会忽略 Content-Range
+    /// 直接整文件覆盖，此时必须判定为不支持，否则续传会破坏文件。
+    fn probe_partial_upload(&mut self, dir: &str) -> bool {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_millis())
+            .unwrap_or(0);
+        let target = format!(
+            "{}/.fnos_resume_probe_{}",
+            normalize_path(dir).trim_end_matches('/'),
+            stamp
+        );
+        let created = self
+            .put_bytes(&target, b"0123456789abcdef", None)
+            .map(|status| status.is_success())
+            .unwrap_or(false);
+        if !created {
+            let _ = self.delete(&target, false);
+            return false;
+        }
+        let appended = self
+            .put_bytes(&target, b"XY", Some("bytes 16-17/18"))
+            .map(|status| status.is_success())
+            .unwrap_or(false);
+        let supported = appended
+            && self
+                .size(&target)
+                .map(|size| size == 18)
+                .unwrap_or(false);
+        let _ = self.delete(&target, false);
+        supported
     }
 
     fn upload_stream(

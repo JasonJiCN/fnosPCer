@@ -71,6 +71,12 @@ pub trait StorageBackend: Send {
 
     fn open_upload(&mut self, tmp_path: &str, final_path: &str, total: u64) -> Result<Box<dyn UploadHandle>>;
 
+    /// 探测服务器是否支持文件内断点续传（按 Content-Range 逐段追加写入）。
+    /// 默认不支持；SFTP 天然支持，无需探测。
+    fn probe_partial_upload(&mut self, _dir: &str) -> bool {
+        false
+    }
+
     fn upload_stream(
         &mut self,
         local: &Path,
