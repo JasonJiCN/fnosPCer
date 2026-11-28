@@ -429,6 +429,11 @@ export default function App() {
                   {activeConnection.protocol}
                 </Badge>
               ) : null}
+              {activeConnection && !activeConnection.uploadResumable ? (
+                <span title="该服务器不支持文件内断点续传，上传中断后会重新开始">
+                  <Badge tone="warning">上传不支持续传</Badge>
+                </span>
+              ) : null}
             </div>
             <div className="truncate text-[12px] text-muted-foreground">
               {activeConnection ? activeConnection.describe : "从左侧选择或添加一个服务器"}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { cn, formatBytes, formatSpeed, progressClass, stateColor } from "@/lib/utils";
-import { Button, Progress } from "@/components/ui";
+import { Button, Badge, Progress } from "@/components/ui";
 import { useTaskStore } from "@/components/TaskProvider";
 
 interface TransfersProps {
@@ -52,6 +52,27 @@ export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps
     { key: "upload", label: "上传", count: tasks.filter((task) => task.kind === "upload").length },
   ];
 
+  const completedCount = tasks.filter((task) => task.state === "completed").length;
+  const failedCount = tasks.filter((task) => task.state === "failed").length;
+  const overall = tasks.length ? completedCount / tasks.length : 0;
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: MouseEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [menuOpen]);
+
+  const clearItems = [
+    { action: "clear_all", label: "清理全部", count: tasks.length },
+    { action: "clear_finished", label: "清理已完成", count: completedCount },
+    { action: "clear_failed", label: "清理失败", count: failedCount },
+  ];
+
   return (
     <section className="shrink-0 border-t border-border bg-white">
       <div className="flex h-11 items-center gap-3 px-4">
@@ -67,8 +88,12 @@ export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps
           )}
         </button>
         <span className="text-[12.5px] text-muted-foreground">
-          {stats.running ? `${stats.running} 个传输中` : "暂无进行中的任务"} ·{" "}
-          {formatSpeed(stats.speed)}
+          {stats.running
+            ? `${stats.running} 个传输中`
+            : stats.queued
+              ? `${stats.queued} 个等待中`
+              : "暂无进行中的任务"}{" "}
+          · {formatSpeed(stats.speed)}
         </span>
 
         <div className="ml-2 flex items-center gap-0.5 rounded-lg bg-secondary/70 p-0.5">
@@ -96,13 +121,52 @@ export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps
         <Button size="sm" variant="ghost" onClick={() => onGlobal("pause_all")}>
           全部暂停
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => onGlobal("clear_finished")}>
-          清理完成
-        </Button>
+        <div ref={menuRef} className="relative">
+          <Button size="sm" variant="ghost" onClick={() => setMenuOpen((value) => !value)}>
+            清理
+            <ChevronDown
+              className={cn("h-3.5 w-3.5 transition-transform", menuOpen && "rotate-180")}
+            />
+          </Button>
+          {menuOpen ? (
+            <div className="absolute bottom-full right-0 z-30 mb-1 w-44 overflow-hidden rounded-lg border border-border bg-white py-1 shadow-lg">
+              {clearItems.map((item) => (
+                <button
+                  key={item.action}
+                  disabled={item.count === 0}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onGlobal(item.action);
+                  }}
+                  className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-secondary disabled:pointer-events-none disabled:text-muted-foreground/60"
+                >
+                  <span>{item.label}</span>
+                  <span className="font-mono text-[11.5px] text-muted-foreground">
+                    {item.count}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
       </div>
 
       {open ? (
-        <div className="h-[248px] overflow-y-auto border-t border-border/70">
+        <>
+          {tasks.length ? (
+            <div className="flex items-center gap-3 border-t border-border/70 px-4 py-2">
+              <Progress
+                value={overall}
+                className="h-1.5 max-w-[520px] flex-1"
+                barClassName="bg-emerald-500"
+              />
+              <span className="shrink-0 text-[12px] text-muted-foreground">
+                已完成 {completedCount} / {tasks.length}
+                {failedCount ? ` · 失败 ${failedCount}` : ""}
+              </span>
+            </div>
+          ) : null}
+          <div className="h-[216px] overflow-y-auto border-t border-border/70">
           {filtered.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-muted-foreground">
               <ArrowDownToLine className="h-7 w-7 text-muted-foreground/30" />
@@ -148,6 +212,19 @@ export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps
                           task.stateLabel
                         )}
                       </span>
+                      {task.state === "paused" ? (
+                        task.resumable ? (
+                          <Badge tone="muted" className="shrink-0">
+                            可续传
+                          </Badge>
+                        ) : (
+                          <span title="该服务器不支持文件内续传，继续会重新上传">
+                            <Badge tone="warning" className="shrink-0">
+                              重新上传
+                            </Badge>
+                          </span>
+                        )
+                      ) : null}
                       {task.error ? (
                         <span className="truncate text-[11.5px] text-red-500">{task.error}</span>
                       ) : null}
@@ -160,7 +237,9 @@ export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps
                       />
                       <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
                         {task.size
-                          ? `${formatBytes(task.transferred)} / ${formatBytes(task.size)}`
+                          ? `${Math.round(task.progress * 100)}% · ${formatBytes(
+                              task.transferred,
+                            )} / ${formatBytes(task.size)}`
                           : formatBytes(task.transferred)}
                       </span>
                     </div>
@@ -231,7 +310,8 @@ export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps
               ) : null}
             </>
           )}
-        </div>
+          </div>
+        </>
       ) : null}
     </section>
   );

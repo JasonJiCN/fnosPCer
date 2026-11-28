@@ -55,6 +55,8 @@ struct ConnectionDto {
     root: String,
     secure: bool,
     insecure: bool,
+    /// 上传是否支持文件内断点续传（WebDAV 服务器不支持分片 PUT 时为 false）
+    upload_resumable: bool,
     describe: String,
     base_url: String,
 }
@@ -66,6 +68,12 @@ impl From<&Connection> for ConnectionDto {
             .get("insecure")
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
+        let upload_resumable = item.protocol != Protocol::Webdav
+            || item
+                .extra
+                .get("partial_put")
+                .and_then(|value| value.as_bool())
+                != Some(false);
         Self {
             id: item.id.clone(),
             name: item.name.clone(),
@@ -77,6 +85,7 @@ impl From<&Connection> for ConnectionDto {
             root: item.root.clone(),
             secure: item.secure,
             insecure,
+            upload_resumable,
             describe: item.describe(),
             base_url: item.base_url(),
         }
@@ -146,6 +155,7 @@ struct TaskDto {
     state_label: String,
     error: String,
     speed: f64,
+    resumable: bool,
     created_at: f64,
 }
 
@@ -166,6 +176,7 @@ impl From<&TransferTask> for TaskDto {
             state_label: task.state.label().to_string(),
             error: task.error.clone(),
             speed: task.speed,
+            resumable: task.resumable,
             created_at: task.created_at,
         }
     }
@@ -694,6 +705,9 @@ fn tasks_global(state: State<'_, AppState>, action: String) -> Result<(), String
                 TaskState::Failed,
                 TaskState::Canceled,
             ]);
+        }
+        "clear_failed" => {
+            state.manager.clear_tasks(&[TaskState::Failed]);
         }
         "clear_all" => state.manager.clear_all(),
         other => return Err(format!("未知操作：{}", other)),

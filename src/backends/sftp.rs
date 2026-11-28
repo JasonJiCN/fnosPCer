@@ -230,7 +230,7 @@ impl StorageBackend for SftpBackend {
         local: &Path,
         tmp_path: &str,
         _total: u64,
-        progress: &mut dyn FnMut(u64),
+        progress: Arc<dyn Fn(u64) + Send + Sync>,
         cancelled: &Arc<AtomicBool>,
     ) -> Result<()> {
         let tmp = normalize_path(tmp_path);

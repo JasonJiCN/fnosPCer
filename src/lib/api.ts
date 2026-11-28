@@ -14,6 +14,7 @@ export interface Connection {
   root: string;
   secure: boolean;
   insecure: boolean;
+  uploadResumable: boolean;
   describe: string;
   baseUrl: string;
 }
@@ -69,6 +70,7 @@ export interface Task {
   stateLabel: string;
   error: string;
   speed: number;
+  resumable: boolean;
   createdAt: number;
 }
 

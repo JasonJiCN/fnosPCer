@@ -345,7 +345,7 @@ impl StorageBackend for WebDavBackend {
         local: &std::path::Path,
         tmp_path: &str,
         total: u64,
-        progress: &mut dyn FnMut(u64),
+        progress: Arc<dyn Fn(u64) + Send + Sync>,
         cancelled: &Arc<AtomicBool>,
     ) -> Result<()> {
         let file = std::fs::File::open(local)
@@ -353,7 +353,9 @@ impl StorageBackend for WebDavBackend {
         let reader = ProgressReader {
             file,
             sent: 0,
+            last_mb: u64::MAX,
             cancelled: cancelled.clone(),
+            progress,
         };
         let response = self
             .client
@@ -370,8 +372,6 @@ impl StorageBackend for WebDavBackend {
                 status.as_u16()
             )));
         }
-        // 进度通过 reader 的引用计数无法回传，这里补一次满进度
-        let _ = progress;
         Ok(())
     }
 
@@ -436,7 +436,9 @@ impl StorageBackend for WebDavBackend {
 struct ProgressReader {
     file: std::fs::File,
     sent: u64,
+    last_mb: u64,
     cancelled: Arc<AtomicBool>,
+    progress: Arc<dyn Fn(u64) + Send + Sync>,
 }
 
 impl Read for ProgressReader {
@@ -448,7 +450,17 @@ impl Read for ProgressReader {
             ));
         }
         let read = self.file.read(buf)?;
-        self.sent += read as u64;
+        if read > 0 {
+            self.sent += read as u64;
+            // 每跨过 1MB 回报一次，避免回调过于频繁
+            let mb = self.sent / (1024 * 1024);
+            if mb != self.last_mb {
+                self.last_mb = mb;
+                (self.progress)(self.sent);
+            }
+        } else {
+            (self.progress)(self.sent);
+        }
         Ok(read)
     }
 }

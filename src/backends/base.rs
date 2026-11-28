@@ -76,7 +76,7 @@ pub trait StorageBackend: Send {
         local: &Path,
         tmp_path: &str,
         total: u64,
-        progress: &mut dyn FnMut(u64),
+        progress: Arc<dyn Fn(u64) + Send + Sync>,
         cancelled: &Arc<AtomicBool>,
     ) -> Result<()>;
 

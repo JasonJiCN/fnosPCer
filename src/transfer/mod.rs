@@ -1013,6 +1013,9 @@ impl TransferManager {
             .get("partial_put")
             .and_then(|value| value.as_bool())
             == Some(false);
+        if known_unsupported {
+            self.update_task(&task.id, |item| item.resumable = false);
+        }
 
         let result = (|| -> Result<Outcome, BackendError> {
             if known_unsupported || total == 0 {
@@ -1020,7 +1023,7 @@ impl TransferManager {
                     &local,
                     &tmp,
                     total,
-                    &mut |sent| self.set_progress(&task.id, sent),
+                    self.progress_callback(&task.id),
                     cancel,
                 )?;
                 backend.move_path(&tmp, &task.remote_path)?;
@@ -1052,12 +1055,13 @@ impl TransferManager {
             Err(BackendError::ResumeUnsupported(message)) => {
                 let _ = backend.delete(&tmp, false);
                 self.set_connection_unsupported(&connection.id);
+                self.update_task(&task.id, |item| item.resumable = false);
                 let _ = self.events.send(ManagerEvent::Notice("warning".into(), message));
                 match backend.upload_stream(
                     &local,
                     &tmp,
                     total,
-                    &mut |sent| self.set_progress(&task.id, sent),
+                    self.progress_callback(&task.id),
                     cancel,
                 ) {
                     Ok(()) => backend
@@ -1162,10 +1166,23 @@ impl TransferManager {
         }
     }
 
-    fn set_progress(&self, id: &str, value: u64) {
-        self.update_task(id, |task| {
-            task.transferred = value.min(task.size);
-        });
+    /// 供上传数据流回调进度：直接写入任务状态，界面 ~300ms 内即可看到。
+    fn progress_callback(&self, id: &str) -> Arc<dyn Fn(u64) + Send + Sync> {
+        let inner = self.inner.clone();
+        let task_id = id.to_string();
+        Arc::new(move |sent: u64| {
+            let Ok(mut locked) = inner.lock() else {
+                return;
+            };
+            if let Some(task) = locked.tasks.get_mut(&task_id) {
+                task.transferred = if task.size == 0 {
+                    sent
+                } else {
+                    sent.min(task.size)
+                };
+                locked.dirty.insert(task_id.clone());
+            }
+        })
     }
 }
 
