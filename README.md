@@ -4,7 +4,7 @@
 
 > 当前版本：`0.3.0`（版本号与 `package.json`、`Cargo.toml`、`src-tauri/tauri.conf.json` 保持一致）
 
-![飞牛云盘应用图标](assets/app.png)
+<img src="assets/app.png" alt="飞牛云盘应用图标" width="120" />
 
 ## 界面截图
 
@@ -262,6 +262,6 @@ npm run tauri build -- --bundles deb,appimage   # Linux
 
 本项目免费提供并公开源代码，持续的开发、测试与维护离不开每一位使用者和支持者的帮助。如果飞牛云盘对你的工作或生活有帮助，欢迎通过下方二维码自愿捐赠；所有捐赠将用于项目的持续开发、依赖升级与日常维护。捐赠完全自愿，不会影响任何功能的正常使用，也不会改变项目的免费性质。无论是否捐赠，都感谢你的关注、反馈与支持！
 
-![捐赠二维码](assets/donate.jpg)
+<img src="assets/donate.jpg" alt="捐赠二维码" width="220" />
 
 感谢每一位支持者！💛
