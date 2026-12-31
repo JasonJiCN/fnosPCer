@@ -1,1 +1,42 @@
-node_modules
+# 依赖与构建产物
+node_modules/
+target/
+src-tauri/target/
+web-dist/
+dist/
+.screenshots/
+.tmp/
+.trae-html-share-packages/
+
+# 前端缓存与 TypeScript 增量文件
+.vite/
+*.tsbuildinfo
+
+# 日志与临时文件
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# 编辑器 / IDE
+.idea/
+.vscode/
+*.iml
+.history/
+
+# 本地环境与敏感数据（运行时数据默认在系统用户数据目录，不放进仓库）
+.env
+.env.*
+secret.key
+*.db
+*.db-shm
+*.db-wal
+
+# 说明：Cargo.lock、src-tauri/Cargo.lock、package-lock.json 等锁文件需要保留，
+# 不要忽略；assets/donate.jpg 等文档图片也需要保留。
