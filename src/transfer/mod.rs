@@ -26,6 +26,27 @@ pub const MAX_RETRIES: u32 = 4;
 pub const MAX_CONCURRENT: usize = 100;
 pub const MAX_TOTAL_SEGMENTS: usize = 128;
 
+/// 「清理已完成」只删除成功完成的任务。
+pub const CLEAR_FINISHED_STATES: &[TaskState] = &[TaskState::Completed];
+/// 「清理失败」只删除失败的任务。
+pub const CLEAR_FAILED_STATES: &[TaskState] = &[TaskState::Failed];
+/// 「清理全部」只删除全部已结束任务，不会取消或删除进行中 / 等待中 / 已暂停的任务。
+pub const CLEAR_ALL_STATES: &[TaskState] = &[
+    TaskState::Completed,
+    TaskState::Failed,
+    TaskState::Canceled,
+];
+
+/// 把前端传来的清理动作映射到需要删除的任务状态；未知动作返回 None。
+pub fn clear_states_for_action(action: &str) -> Option<&'static [TaskState]> {
+    match action {
+        "clear_finished" => Some(CLEAR_FINISHED_STATES),
+        "clear_failed" => Some(CLEAR_FAILED_STATES),
+        "clear_all" => Some(CLEAR_ALL_STATES),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ManagerEvent {
     TaskListChanged,
@@ -98,6 +119,10 @@ pub struct TransferManager {
     self_ref: Mutex<Weak<Self>>,
     pending: Mutex<VecDeque<PendingJob>>,
     expanding: AtomicBool,
+    /// 展开线程暂停：全部暂停时保留待展开队列，恢复后继续。
+    expansion_paused: AtomicBool,
+    /// 展开线程停止：全部取消/清理全部时丢弃待展开队列。
+    expansion_stopped: AtomicBool,
 }
 
 impl TransferManager {
@@ -116,6 +141,8 @@ impl TransferManager {
             self_ref: Mutex::new(Weak::new()),
             pending: Mutex::new(VecDeque::new()),
             expanding: AtomicBool::new(false),
+            expansion_paused: AtomicBool::new(false),
+            expansion_stopped: AtomicBool::new(false),
         });
         *manager.self_ref.lock().unwrap() = Arc::downgrade(&manager);
         manager
@@ -293,6 +320,8 @@ impl TransferManager {
         if folders.is_empty() {
             return;
         }
+        self.expansion_paused.store(false, Ordering::SeqCst);
+        self.expansion_stopped.store(false, Ordering::SeqCst);
         {
             let mut pending = self.pending.lock().unwrap();
             for (remote, local) in folders {
@@ -315,6 +344,8 @@ impl TransferManager {
         if folders.is_empty() {
             return;
         }
+        self.expansion_paused.store(false, Ordering::SeqCst);
+        self.expansion_stopped.store(false, Ordering::SeqCst);
         {
             let mut pending = self.pending.lock().unwrap();
             for (local, parent_dir) in folders {
@@ -350,6 +381,12 @@ impl TransferManager {
             .name("fnos-expand".into())
             .spawn(move || {
                 loop {
+                    // 用户暂停/取消后马上停手，避免继续往队列里塞任务
+                    if owner.expansion_paused.load(Ordering::SeqCst)
+                        || owner.expansion_stopped.load(Ordering::SeqCst)
+                    {
+                        break;
+                    }
                     let job = owner.pending.lock().unwrap().pop_front();
                     let Some(job) = job else {
                         break;
@@ -357,13 +394,33 @@ impl TransferManager {
                     owner.expand_job(job);
                 }
                 owner.expanding.store(false, Ordering::SeqCst);
-                if !owner.pending.lock().unwrap().is_empty() {
+                if !owner.expansion_paused.load(Ordering::SeqCst)
+                    && !owner.expansion_stopped.load(Ordering::SeqCst)
+                    && !owner.pending.lock().unwrap().is_empty()
+                {
                     owner.kick_expansion();
                 }
             });
     }
 
+    fn expansion_should_wait(&self) -> bool {
+        self.expansion_paused.load(Ordering::SeqCst)
+            || self.expansion_stopped.load(Ordering::SeqCst)
+    }
+
+    /// 等待中的展开任务重新放回队首；被取消则直接丢弃。
+    fn requeue_or_drop(&self, job: PendingJob) {
+        if self.expansion_stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        self.pending.lock().unwrap().push_front(job);
+    }
+
     fn expand_job(&self, job: PendingJob) {
+        if self.expansion_should_wait() {
+            self.requeue_or_drop(job);
+            return;
+        }
         match job {
             PendingJob::Download {
                 connection_id,
@@ -379,6 +436,14 @@ impl TransferManager {
                 }
                 let children = backend.list_dir(&remote).unwrap_or_default();
                 backend.close();
+                if self.expansion_should_wait() {
+                    self.requeue_or_drop(PendingJob::Download {
+                        connection_id: connection_id.clone(),
+                        remote: remote.clone(),
+                        local: local.clone(),
+                    });
+                    return;
+                }
                 let _ = ensure_dir(&local);
                 let mut files = Vec::new();
                 let mut subfolders = Vec::new();
@@ -431,6 +496,15 @@ impl TransferManager {
                     .map(|list| list.into_iter().map(|item| item.name).collect())
                     .unwrap_or_default();
                 backend.close();
+                if self.expansion_should_wait() {
+                    self.requeue_or_drop(PendingJob::Upload {
+                        connection_id: connection_id.clone(),
+                        local: local.clone(),
+                        remote_dir: remote_dir.clone(),
+                        mode,
+                    });
+                    return;
+                }
                 let mut files: Vec<(PathBuf, String, String)> = Vec::new();
                 let mut subfolders: Vec<(PathBuf, String)> = Vec::new();
                 let mut reserved: HashSet<String> = HashSet::new();
@@ -583,6 +657,8 @@ impl TransferManager {
     }
 
     pub fn pause_all(&self) {
+        // 先停住展开线程，否则大目录会继续往外冒新任务
+        self.expansion_paused.store(true, Ordering::SeqCst);
         for task in self.tasks() {
             if matches!(task.state, TaskState::Running | TaskState::Queued) {
                 self.pause(&task.id);
@@ -591,11 +667,14 @@ impl TransferManager {
     }
 
     pub fn resume_all(&self) {
+        self.expansion_paused.store(false, Ordering::SeqCst);
+        self.expansion_stopped.store(false, Ordering::SeqCst);
         for task in self.tasks() {
             if matches!(task.state, TaskState::Paused | TaskState::Failed) {
                 self.resume(&task.id);
             }
         }
+        self.kick_expansion();
     }
 
     pub fn clear_tasks(&self, states: &[TaskState]) -> usize {
@@ -613,12 +692,15 @@ impl TransferManager {
         count
     }
 
+    /// 清理全部已结束任务（已完成 / 已失败 / 已取消），保留进行中、等待中与已暂停的任务。
     pub fn clear_all(&self) {
-        let ids: Vec<String> = self.tasks().into_iter().map(|task| task.id).collect();
-        self.remove_many(ids);
+        self.clear_tasks(CLEAR_ALL_STATES);
     }
 
     pub fn cancel_all(&self) {
+        self.expansion_stopped.store(true, Ordering::SeqCst);
+        self.expansion_paused.store(false, Ordering::SeqCst);
+        self.pending.lock().unwrap().clear();
         for task in self.tasks() {
             if !task.state.finished() {
                 self.cancel(&task.id);
@@ -1379,4 +1461,184 @@ fn unique_conflict_name(
         }
     }
     name.to_string()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::sync::mpsc::{channel, Receiver};
+
+    static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_dir() -> PathBuf {
+        let id = NEXT_TEMP.fetch_add(1, AtomicOrdering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "fnos-pcer-transfer-test-{}-{}",
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn build_manager() -> (Arc<TransferManager>, PathBuf, Receiver<ManagerEvent>) {
+        let dir = temp_dir();
+        let store = Arc::new(TaskStore::open(Some(dir.join("tasks.db"))).unwrap());
+        let connections = Arc::new(Mutex::new(ConnectionStore::for_test(
+            dir.join("connections.json"),
+        )));
+        let config = Arc::new(Mutex::new(AppConfig::default()));
+        let (tx, rx) = channel();
+        let manager = TransferManager::new(connections, store, config, tx);
+        (manager, dir, rx)
+    }
+
+    fn seed_tasks(manager: &TransferManager) {
+        let connection = Connection::default();
+        let states = [
+            ("completed", TaskState::Completed),
+            ("failed", TaskState::Failed),
+            ("canceled", TaskState::Canceled),
+            ("running", TaskState::Running),
+            ("queued", TaskState::Queued),
+            ("paused", TaskState::Paused),
+        ];
+        let mut tasks = Vec::new();
+        for (id, state) in states {
+            let mut task = TransferTask::new(
+                TaskKind::Download,
+                &connection,
+                format!("/remote/{}.bin", id),
+                format!("/tmp/{}.bin", id),
+                100,
+            );
+            task.id = id.to_string();
+            task.state = state;
+            tasks.push(task);
+        }
+        manager.store.upsert_many(&tasks);
+        {
+            let mut inner = manager.inner.lock().unwrap();
+            for task in tasks {
+                inner.tasks.insert(task.id.clone(), task);
+            }
+        }
+    }
+
+    fn remaining_ids(manager: &TransferManager) -> Vec<String> {
+        let mut ids: Vec<String> = manager.tasks().into_iter().map(|task| task.id).collect();
+        ids.sort();
+        ids
+    }
+
+    fn persisted_ids(manager: &TransferManager) -> Vec<String> {
+        let mut ids: Vec<String> = manager
+            .store
+            .load_all()
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn clear_action_mapping_is_explicit() {
+        assert_eq!(
+            clear_states_for_action("clear_finished").unwrap(),
+            &[TaskState::Completed]
+        );
+        assert_eq!(
+            clear_states_for_action("clear_failed").unwrap(),
+            &[TaskState::Failed]
+        );
+        assert_eq!(
+            clear_states_for_action("clear_all").unwrap(),
+            &[
+                TaskState::Completed,
+                TaskState::Failed,
+                TaskState::Canceled
+            ]
+        );
+        assert_eq!(clear_states_for_action("remove_everything"), None);
+    }
+
+    #[test]
+    fn clear_failed_only_removes_failed_tasks() {
+        let (manager, dir, _rx) = build_manager();
+        seed_tasks(&manager);
+        let states = clear_states_for_action("clear_failed").unwrap();
+        assert_eq!(manager.clear_tasks(states), 1);
+        let expected = vec![
+            "canceled".to_string(),
+            "completed".to_string(),
+            "paused".to_string(),
+            "queued".to_string(),
+            "running".to_string(),
+        ];
+        assert_eq!(remaining_ids(&manager), expected);
+        assert_eq!(persisted_ids(&manager), expected);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clear_finished_only_removes_completed_tasks() {
+        let (manager, dir, _rx) = build_manager();
+        seed_tasks(&manager);
+        let states = clear_states_for_action("clear_finished").unwrap();
+        assert_eq!(manager.clear_tasks(states), 1);
+        let expected = vec![
+            "canceled".to_string(),
+            "failed".to_string(),
+            "paused".to_string(),
+            "queued".to_string(),
+            "running".to_string(),
+        ];
+        assert_eq!(remaining_ids(&manager), expected);
+        assert_eq!(persisted_ids(&manager), expected);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clear_all_removes_only_finished_and_keeps_active_tasks() {
+        let (manager, dir, _rx) = build_manager();
+        seed_tasks(&manager);
+        let states = clear_states_for_action("clear_all").unwrap();
+        assert_eq!(manager.clear_tasks(states), 3);
+        let expected = vec![
+            "paused".to_string(),
+            "queued".to_string(),
+            "running".to_string(),
+        ];
+        assert_eq!(remaining_ids(&manager), expected);
+        assert_eq!(persisted_ids(&manager), expected);
+        // 任务状态机本身也应保持不变，证明没有误取消运行中的任务
+        for id in &expected {
+            let task = manager.task(id).unwrap();
+            assert!(matches!(
+                task.state,
+                TaskState::Running | TaskState::Queued | TaskState::Paused
+            ));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn manager_clear_all_matches_finished_scope() {
+        let (manager, dir, _rx) = build_manager();
+        seed_tasks(&manager);
+        manager.clear_all();
+        assert_eq!(
+            remaining_ids(&manager),
+            vec![
+                "paused".to_string(),
+                "queued".to_string(),
+                "running".to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

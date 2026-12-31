@@ -11,9 +11,11 @@ use fnos_pcer_lib::backends::base::join_path;
 use fnos_pcer_lib::backends::{create_backend, parent_path, StorageBackend};
 use fnos_pcer_lib::config::{AppConfig, ConnectionStore, SettingsStore};
 use fnos_pcer_lib::db::TaskStore;
-use fnos_pcer_lib::models::{Connection, Protocol, RemoteEntry, TaskState, TransferTask};
+use fnos_pcer_lib::models::{Connection, Protocol, RemoteEntry, TransferTask};
 use fnos_pcer_lib::paths;
-use fnos_pcer_lib::transfer::{ConflictMode, ManagerEvent, Stats, TransferManager};
+use fnos_pcer_lib::transfer::{
+    clear_states_for_action, ConflictMode, ManagerEvent, Stats, TransferManager,
+};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -321,6 +323,8 @@ fn connection_save(
 ) -> Result<ConnectionDto, String> {
     let protocol = match input.protocol.as_str() {
         "sftp" => Protocol::Sftp,
+        "ftp" => Protocol::Ftp,
+        "ftps" => Protocol::Ftps,
         _ => Protocol::Webdav,
     };
     let mut store = state.connections.lock().unwrap();
@@ -699,17 +703,11 @@ fn tasks_global(state: State<'_, AppState>, action: String) -> Result<(), String
         "pause_all" => state.manager.pause_all(),
         "resume_all" => state.manager.resume_all(),
         "cancel_all" => state.manager.cancel_all(),
-        "clear_finished" => {
-            state.manager.clear_tasks(&[
-                TaskState::Completed,
-                TaskState::Failed,
-                TaskState::Canceled,
-            ]);
+        "clear_finished" | "clear_failed" | "clear_all" => {
+            let states = clear_states_for_action(&action)
+                .ok_or_else(|| format!("未知操作：{}", action))?;
+            state.manager.clear_tasks(states);
         }
-        "clear_failed" => {
-            state.manager.clear_tasks(&[TaskState::Failed]);
-        }
-        "clear_all" => state.manager.clear_all(),
         other => return Err(format!("未知操作：{}", other)),
     }
     Ok(())

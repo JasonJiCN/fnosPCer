@@ -54,6 +54,9 @@ export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps
 
   const completedCount = tasks.filter((task) => task.state === "completed").length;
   const failedCount = tasks.filter((task) => task.state === "failed").length;
+  const finishedCount = tasks.filter((task) =>
+    ["completed", "failed", "canceled"].includes(task.state),
+  ).length;
   const overall = tasks.length ? completedCount / tasks.length : 0;
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -68,7 +71,7 @@ export function Transfers({ open, onToggle, onAction, onGlobal }: TransfersProps
   }, [menuOpen]);
 
   const clearItems = [
-    { action: "clear_all", label: "清理全部", count: tasks.length },
+    { action: "clear_all", label: "清理全部", count: finishedCount },
     { action: "clear_finished", label: "清理已完成", count: completedCount },
     { action: "clear_failed", label: "清理失败", count: failedCount },
   ];

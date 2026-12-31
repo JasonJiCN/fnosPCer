@@ -132,5 +132,8 @@ pub fn create_backend(connection: &Connection) -> Box<dyn StorageBackend> {
     match connection.protocol {
         crate::models::Protocol::Webdav => Box::new(super::webdav::WebDavBackend::new(connection.clone())),
         crate::models::Protocol::Sftp => Box::new(super::sftp::SftpBackend::new(connection.clone())),
+        crate::models::Protocol::Ftp | crate::models::Protocol::Ftps => {
+            Box::new(super::ftp::FtpBackend::new(connection.clone()))
+        }
     }
 }

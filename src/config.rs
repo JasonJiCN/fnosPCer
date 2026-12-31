@@ -117,6 +117,15 @@ impl ConnectionStore {
         store
     }
 
+    /// 仅测试使用：不读取用户目录，避免测试之间互相干扰。
+    #[cfg(test)]
+    pub fn for_test(path: PathBuf) -> Self {
+        Self {
+            path,
+            items: Vec::new(),
+        }
+    }
+
     pub fn load(&mut self) {
         self.items.clear();
         let Ok(text) = std::fs::read_to_string(&self.path) else {

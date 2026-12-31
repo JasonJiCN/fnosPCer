@@ -1,6 +1,7 @@
 //! 存储后端。
 
 pub mod base;
+pub mod ftp;
 pub mod sftp;
 pub mod webdav;
 

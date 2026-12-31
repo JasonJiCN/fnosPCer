@@ -1,12 +1,21 @@
 import { useEffect, useState } from "react";
 import { FolderOpen, ShieldAlert } from "lucide-react";
-import type { Connection, ConnectionInput, Settings } from "@/lib/api";
+import type { Connection, ConnectionInput, Protocol, Settings } from "@/lib/api";
 import { api } from "@/lib/api";
 import { Button, Field, Input, Modal, Select, Switch } from "@/components/ui";
 
 // ---------------------------------------------------------------------------
 // 连接编辑
 // ---------------------------------------------------------------------------
+
+const PROTOCOL_DEFAULT_PORT: Record<Protocol, number> = {
+  webdav: 5005,
+  sftp: 22,
+  ftp: 21,
+  ftps: 21,
+};
+
+const DEFAULT_PORTS = [...Object.values(PROTOCOL_DEFAULT_PORT), 5006, 990];
 
 const emptyConnection: ConnectionInput = {
   id: null,
@@ -71,7 +80,7 @@ export function ConnectionDialog({
       open={open}
       onClose={onClose}
       title={initial ? "编辑服务器" : "添加服务器"}
-      description="支持飞牛 NAS 的 WebDAV 与 SFTP 服务"
+      description="支持 WebDAV、SFTP、FTP 与 FTPS 服务器"
       width={560}
       footer={
         <>
@@ -100,20 +109,19 @@ export function ConnectionDialog({
           <Select
             value={form.protocol}
             onChange={(event) => {
-              const protocol = event.target.value as "webdav" | "sftp";
+              const protocol = event.target.value as Protocol;
               patch({
                 protocol,
-                port:
-                  form.port === 5005 || form.port === 22
-                    ? protocol === "sftp"
-                      ? 22
-                      : 5005
-                    : form.port,
+                port: DEFAULT_PORTS.includes(form.port)
+                  ? PROTOCOL_DEFAULT_PORT[protocol]
+                  : form.port,
               });
             }}
           >
             <option value="webdav">WebDAV</option>
             <option value="sftp">SFTP</option>
+            <option value="ftp">FTP</option>
+            <option value="ftps">FTPS（TLS 加密）</option>
           </Select>
         </Field>
 
@@ -159,35 +167,43 @@ export function ConnectionDialog({
           />
         </Field>
 
-        <div className="col-span-2 grid grid-cols-2 gap-3 rounded-lg border border-border bg-[hsl(220_33%_98%)] px-3.5 py-3">
-          <Switch
-            checked={form.secure}
-            onChange={(secure) =>
-              patch({
-                secure,
-                port:
-                  form.port === 5005 || form.port === 22
-                    ? secure
-                      ? 5006
-                      : form.protocol === "sftp"
-                        ? 22
-                        : 5005
-                    : form.port,
-              })
-            }
-            label="使用 HTTPS"
-          />
-          <Switch
-            checked={form.insecure}
-            onChange={(insecure) => patch({ insecure })}
-            label="忽略证书错误"
-          />
-        </div>
-        {form.insecure ? (
-          <div className="col-span-2 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-[12.5px] text-amber-700">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            忽略证书错误会降低连接安全性，仅建议在自签名证书的内网环境使用。
-          </div>
+        {form.protocol === "webdav" || form.protocol === "ftps" ? (
+          <>
+            <div className="col-span-2 grid grid-cols-2 gap-3 rounded-lg border border-border bg-[hsl(220_33%_98%)] px-3.5 py-3">
+              {form.protocol === "webdav" ? (
+                <Switch
+                  checked={form.secure}
+                  onChange={(secure) =>
+                    patch({
+                      secure,
+                      port:
+                        form.port === 5005 || form.port === 5006
+                          ? secure
+                            ? 5006
+                            : 5005
+                          : form.port,
+                    })
+                  }
+                  label="使用 HTTPS"
+                />
+              ) : (
+                <div className="flex items-center text-[13px] text-muted-foreground">
+                  FTPS 已启用 TLS（990 端口为隐式 TLS）
+                </div>
+              )}
+              <Switch
+                checked={form.insecure}
+                onChange={(insecure) => patch({ insecure })}
+                label="忽略证书错误"
+              />
+            </div>
+            {form.insecure ? (
+              <div className="col-span-2 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-[12.5px] text-amber-700">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                忽略证书错误会降低连接安全性，仅建议在自签名证书的内网环境使用。
+              </div>
+            ) : null}
+          </>
         ) : null}
       </div>
     </Modal>

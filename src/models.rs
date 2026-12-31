@@ -9,6 +9,8 @@ use uuid::Uuid;
 pub enum Protocol {
     Webdav,
     Sftp,
+    Ftp,
+    Ftps,
 }
 
 impl Default for Protocol {
@@ -22,6 +24,8 @@ impl Protocol {
         match self {
             Protocol::Webdav => "WebDAV",
             Protocol::Sftp => "SFTP",
+            Protocol::Ftp => "FTP",
+            Protocol::Ftps => "FTPS",
         }
     }
 
@@ -29,6 +33,7 @@ impl Protocol {
         match self {
             Protocol::Webdav => 5005,
             Protocol::Sftp => 22,
+            Protocol::Ftp | Protocol::Ftps => 21,
         }
     }
 
@@ -36,6 +41,8 @@ impl Protocol {
         match self {
             Protocol::Webdav => "webdav",
             Protocol::Sftp => "sftp",
+            Protocol::Ftp => "ftp",
+            Protocol::Ftps => "ftps",
         }
     }
 }
@@ -99,8 +106,13 @@ impl Default for Connection {
 
 impl Connection {
     pub fn base_url(&self) -> String {
-        let scheme = if self.secure { "https" } else { "http" };
-        format!("{}://{}:{}", scheme, self.host, self.port)
+        match self.protocol {
+            Protocol::Ftp | Protocol::Ftps => format!("ftp://{}:{}", self.host, self.port),
+            _ => {
+                let scheme = if self.secure { "https" } else { "http" };
+                format!("{}://{}:{}", scheme, self.host, self.port)
+            }
+        }
     }
 
     pub fn describe(&self) -> String {
