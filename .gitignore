@@ -4,9 +4,14 @@ target/
 src-tauri/target/
 web-dist/
 dist/
+build/
+.venv/
 .screenshots/
 .tmp/
 .trae-html-share-packages/
+__pycache__/
+*.pyc
+*.pyo
 
 # 前端缓存与 TypeScript 增量文件
 .vite/
