@@ -8,14 +8,7 @@
 
 ## 界面截图
 
-仓库当前只包含应用图标与 Logo（`assets/app.png`、`public/logo.png`），**尚未收录实际运行界面截图**。如需补充，可将截图保存为 `docs/images/screenshot-main.png`（以及 `screenshot-transfers.png` 等），然后在下方取消注释并替换为实际文件：
-
-```markdown
-<!-- ![主界面](docs/images/screenshot-main.png) -->
-<!-- ![传输列表](docs/images/screenshot-transfers.png) -->
-```
-
-请勿引用不存在的图片路径；新增截图后建议使用相对路径以便在 GitHub 上直接显示。
+仓库当前只包含应用图标与 Logo（`assets/app.png`、`public/logo.png`），**尚未收录实际运行界面截图**，因此本 README 暂不放置界面截图占位引用。如需补充，可将实际截图文件放入仓库 `docs/images/` 目录后，在 README 中使用相对路径的 Markdown 图片语法引用该实际文件，并确保路径与文件名真实存在、能随仓库一起提交。
 
 ## 功能特性
 
